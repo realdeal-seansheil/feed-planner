@@ -42,7 +42,8 @@ export class Sync {
         this.status(snap.metadata.fromCache ? (navigator.onLine ? 'syncing' : 'offline') : this.pending ? 'pending' : 'ok');
         this.onChange?.();
       }, e => this.status('error', e)),
-      onSnapshot(doc(db, 'settings', 'main'), s => { this.settings = s.data() || {}; this.onChange?.(); }, () => {})
+      onSnapshot(doc(db, 'settings', 'main'), s => { this.settings = s.data() || {}; this.onChange?.(); }, () => {}),
+      onSnapshot(doc(db, 'config', 'members'), s => { this.members = s.data() || null; this.onChange?.(); }, () => {})
     ];
   }
   status(state, error = null) { this.state = state; this.error = error; this.onStatus?.(state, error); }
@@ -61,6 +62,7 @@ export class Sync {
     }
     return n;
   }
+  setMembers(emails) { return setDoc(doc(db, 'config', 'members'), { emails }, { merge: true }); }
   importSettings(s) { return setDoc(doc(db, 'settings', 'main'), s, { merge: true }); }
   stop() { this.unsub.forEach(u => u()); }
 }

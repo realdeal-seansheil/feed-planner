@@ -422,6 +422,21 @@ $('c-name').addEventListener('change', () => localStorage.setItem('fp-name', $('
 $('a-google').addEventListener('click', async () => { $('a-msg').textContent = 'Opening Google…'; try { await google(); $('a-msg').textContent = ''; } catch (e) { $('a-msg').textContent = authMsg(e); } });
 $('a-email').addEventListener('submit', async e => { e.preventDefault(); $('a-msg').textContent = 'Signing in…'; try { await emailIn($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = ''; } catch (err) { $('a-msg').textContent = authMsg(err); } });
 $('a-new').addEventListener('click', async () => { if (!$('a-email').reportValidity()) return; try { await emailUp($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = 'Account created. Open the email we just sent, tap the link, then come back and sign in.'; await out(); } catch (err) { $('a-msg').textContent = authMsg(err); } });
+function renderMembers() {
+  const m = sync?.members, mine = user?.email?.toLowerCase();
+  $('mem').hidden = !(m && mine && m.owner === mine);
+  if ($('mem').hidden) return;
+  $('mem-list').innerHTML = m.emails.map(e => `<li><span>${esc(e)}</span><span></span>${e === m.owner ? '<span class="tag">owner</span>' : `<button type="button" class="btn del" data-rm="${esc(e)}" style="min-height:36px;padding:0 12px">Remove</button>`}</li>`).join('');
+}
+$('mem-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-rm]'); if (!b || !confirm(`Remove ${b.dataset.rm}? They will lose access straight away.`)) return;
+  try { await sync.setMembers(sync.members.emails.filter(x => x !== b.dataset.rm)); toast('Removed'); } catch (err) { toast('Could not remove: ' + (err.code || err.message)); }
+});
+$('mem-add').addEventListener('submit', async e => {
+  e.preventDefault(); const em = $('mem-em').value.trim().toLowerCase(); if (!em) return;
+  if (sync.members.emails.includes(em)) { toast('Already on the list'); return; }
+  try { await sync.setMembers([...sync.members.emails, em]); $('mem-em').value = ''; toast(`Added ${em}. Send them the app link.`); } catch (err) { toast('Could not add: ' + (err.code || err.message)); }
+});
 $('a-out').addEventListener('click', async () => { if (sync?.pendingCount() && !confirm('Some entries have not synced yet. Sign out anyway?')) return; await out(); });
 $('x-json').addEventListener('click', () => {
   const blob = new Blob([JSON.stringify({ events: EV, settings: S }, null, 1)], { type: 'application/json' });
@@ -473,7 +488,7 @@ function route() {
 addEventListener('hashchange', route);
 
 function renderAll() {
-  renderNow(); fillSettings();
+  renderNow(); fillSettings(); renderMembers();
   if (!$('v-trends').hidden) renderTrends();
   if (!$('v-history').hidden && !editing) renderHistory();
 }
