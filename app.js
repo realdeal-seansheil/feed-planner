@@ -1,4 +1,4 @@
-import { GitHub, Sync, GitHubError } from './store.js';
+import { configured, onUser, google, emailIn, emailUp, resendVerify, out, Sync } from './fb.js';
 
 const $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -6,7 +6,7 @@ const ML = 29.5735, H = 36e5, D = 24 * H, G_PER_LB = 453.592;
 const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24 };
 const CHIPS = [20, 30, 45, 60, 75, 90, 100, 110, 120];
 let S = { ...DEF }, EV = [], FEEDS = [], SLEEPS = [], DIAP = [], WTS = [];
-let sync = null, cfg = JSON.parse(localStorage.getItem('fp-config') || 'null');
+let sync = null, user = null;
 
 // ---------- time helpers (local wall-clock strings YYYY-MM-DDTHH:MM) ----------
 const pad = n => String(n).padStart(2, '0');
@@ -323,9 +323,9 @@ $('hist').addEventListener('submit', e => {
 const clean = o => { const r = {}; for (const [k, v] of Object.entries(o)) if (v !== undefined && k !== 't' && k !== 't1') r[k] = v; return r; };
 
 // ---------- logging ----------
-const me = () => cfg?.name || '';
+const me = () => localStorage.getItem('fp-name') || user?.displayName?.split(' ')[0] || '';
 function add(ev) {
-  if (!sync) { toast('Connect this phone in Settings first'); location.hash = '#settings'; return null; }
+  if (!sync) { toast('Sign in in Settings first'); location.hash = '#settings'; return null; }
   const e = clean({ id: uid(), by: me(), created: Date.now(), ...ev });
   sync.put(e); return e;
 }
@@ -413,39 +413,30 @@ SKEYS.forEach(k => $('s-' + k).addEventListener('change', () => {
   if (!sync) return; const el = $('s-' + k);
   sync.setSettings({ [k]: el.type === 'number' && el.value !== '' ? +el.value : el.value });
 }));
-function defaultRepo() {
-  const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
-  return m ? `${m[1]}/feed-planner-data` : '';
+const authMsg = e => ({ 'auth/invalid-credential': 'Wrong email or password.', 'auth/wrong-password': 'Wrong email or password.', 'auth/user-not-found': 'No account with that email. Tap Create account.', 'auth/email-already-in-use': 'That email already has an account. Tap Sign in.', 'auth/weak-password': 'Use at least 8 characters.', 'auth/popup-closed-by-user': 'Sign-in was closed before it finished.', 'auth/network-request-failed': 'No connection. Try again when online.', 'auth/unauthorized-domain': 'This web address isn\'t on the Firebase project\'s authorized domains yet.' }[e.code] || 'Could not sign in: ' + (e.code || e.message));
+function fillAcct() {
+  $('acct-out').hidden = !!user; $('acct-in').hidden = !user; $('a-out').hidden = !user;
+  if (user) { $('a-who').innerHTML = `Signed in as <b>${esc(user.email || user.displayName || 'you')}</b>.`; if (document.activeElement !== $('c-name')) $('c-name').value = me(); }
 }
-function fillCfg() {
-  $('c-name').value = cfg?.name || ''; $('c-repo').value = cfg?.repo || defaultRepo(); $('c-token').value = cfg?.token || '';
-  $('c-share-box').hidden = !cfg; $('c-out').hidden = !cfg;
-}
-$('cfg').addEventListener('submit', async e => {
-  e.preventDefault();
-  const next = { name: $('c-name').value.trim(), repo: $('c-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), token: $('c-token').value.trim() };
-  $('c-msg').textContent = 'Checking access…';
+$('c-name').addEventListener('change', () => localStorage.setItem('fp-name', $('c-name').value.trim()));
+$('a-google').addEventListener('click', async () => { $('a-msg').textContent = 'Opening Google…'; try { await google(); $('a-msg').textContent = ''; } catch (e) { $('a-msg').textContent = authMsg(e); } });
+$('a-email').addEventListener('submit', async e => { e.preventDefault(); $('a-msg').textContent = 'Signing in…'; try { await emailIn($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = ''; } catch (err) { $('a-msg').textContent = authMsg(err); } });
+$('a-new').addEventListener('click', async () => { if (!$('a-email').reportValidity()) return; try { await emailUp($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = 'Account created. Open the email we just sent, tap the link, then come back and sign in.'; await out(); } catch (err) { $('a-msg').textContent = authMsg(err); } });
+$('a-out').addEventListener('click', async () => { if (sync?.pendingCount() && !confirm('Some entries have not synced yet. Sign out anyway?')) return; await out(); });
+$('x-json').addEventListener('click', () => {
+  const blob = new Blob([JSON.stringify({ events: EV, settings: S }, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `baby-log-backup-${dayKey(Date.now())}.json`; a.click();
+});
+$('x-imp').addEventListener('change', async () => {
+  const f = $('x-imp').files[0]; if (!f || !sync) return;
   try {
-    const info = await new GitHub(next).repoInfo();
-    if (!info) throw new GitHubError(404, 'not found');
-    if (info.permissions && !info.permissions.push) { $('c-msg').textContent = 'This token can read the repository but not write to it. Give it Contents: Read and write.'; return; }
-    const changedRepo = cfg?.repo !== next.repo;
-    cfg = next; localStorage.setItem('fp-config', JSON.stringify(cfg));
-    if (changedRepo && sync) sync.reset();
-    $('c-msg').textContent = info.private ? 'Connected.' : 'Connected. Warning: this repository is public, so anyone can read the log. Make it private on GitHub.';
-    start(); fillCfg(); location.hash = '#now';
-  } catch (err) {
-    $('c-msg').textContent = err.status === 401 ? 'GitHub rejected the token. Check it was copied in full and hasn\'t expired.' : err.status === 404 || err.status === 403 ? 'The token can\'t see that repository. Check the name and that the token was given access to it.' : err.status === 0 ? 'No connection. Try again when online.' : 'Could not connect: ' + err.message;
-  }
-});
-$('c-share').addEventListener('click', async () => {
-  const link = `${location.origin}${location.pathname}#setup=${btoa(JSON.stringify({ repo: cfg.repo, token: $('c-token').value.trim() || cfg.token }))}`;
-  try { await navigator.clipboard.writeText(link); toast('Setup link copied'); } catch (e) { prompt('Copy this link', link); }
-});
-$('c-out').addEventListener('click', () => {
-  if (sync?.pendingCount() && !confirm('Some entries have not synced yet and will be lost. Disconnect anyway?')) return;
-  if (!confirm('Disconnect this phone? The log stays in the repository.')) return;
-  sync?.reset(); sync = null; cfg = null; localStorage.removeItem('fp-config'); fillCfg(); ingest(); renderAll(); showStatus();
+    const d = JSON.parse(await f.text()), list = Array.isArray(d) ? d : d.events || [];
+    if (!confirm(`Import ${list.length} entries? Entries with the same id are replaced.`)) return;
+    const n = await sync.importEvents(list);
+    if (d.settings && !Object.keys(sync.settingsData()).length) await sync.importSettings(d.settings);
+    toast(`Imported ${n} entries`);
+  } catch (e) { toast('Could not import: ' + (e.code || e.message)); }
+  $('x-imp').value = '';
 });
 $('x-csv').addEventListener('click', () => {
   const cols = ['type', 'date', 'time', 'end', 'ml', 'offered', 'milk', 'spit', 'kind', 'weight_lb', 'text', 'by', 'id'];
@@ -457,26 +448,22 @@ $('x-csv').addEventListener('click', () => {
 // ---------- status ----------
 function showStatus(state, err) {
   const st = $('status'), sy = $('sync');
-  if (!cfg) { st.hidden = false; st.innerHTML = 'Connect this phone to your data repository in <a href="#settings">Settings</a> to start.'; sy.textContent = ''; return; }
+  if (!configured) { st.hidden = false; st.textContent = 'This app isn\'t linked to its Firebase project yet.'; sy.textContent = ''; return; }
+  if (!user) { st.hidden = false; st.innerHTML = '<a href="#settings">Sign in</a> to see and add to the log.'; sy.textContent = ''; return; }
   const n = sync?.pendingCount() || 0;
   sy.classList.toggle('bad', state === 'error' || (state === 'offline' && n > 0));
   sy.textContent = state === 'syncing' ? 'Syncing…' : state === 'offline' ? (n ? `Offline · ${n} to sync` : 'Offline') : state === 'error' ? 'Sync problem' : n ? `${n} to sync` : 'Synced';
   if (state === 'error') {
     st.hidden = false;
-    st.textContent = err?.status === 401 ? 'GitHub rejected this phone\'s token (it may have expired). Add a new one in Settings. Entries made here are kept and will sync.' : err?.status === 403 || err?.status === 404 ? 'This phone\'s token can\'t write to the data repository. Check its permissions in Settings.' : `Sync problem: ${err?.message || 'unknown'}. Entries are kept on this phone and will retry.`;
-  } else if (!EV.length && state === 'ok') { st.hidden = false; st.textContent = 'Connected. Nothing logged yet.'; }
+    st.textContent = err?.code === 'permission-denied' ? (user.emailVerified === false ? 'Verify your email first: open the link in the email we sent, then sign out and back in.' : `${user.email} isn't on this log's member list. Ask the owner to add it in Firebase.`) : `Sync problem: ${err?.code || err?.message || 'unknown'}. Entries are kept on this phone and will retry.`;
+  } else if (!EV.length && state === 'ok') { st.hidden = false; st.textContent = 'Signed in. Nothing logged yet. To bring in earlier history, import a backup file in Settings.'; }
   else st.hidden = true;
-  $('x-info').textContent = sync ? `${EV.length} entries. Stored in ${cfg.repo} on GitHub, one file per month in the log folder.` : '';
+  $('x-info').textContent = sync ? `${EV.length} entries.` : '';
 }
 
 // ---------- routing ----------
 const VIEWS = ['now', 'trends', 'history', 'settings'];
 function route() {
-  const h = location.hash.slice(1);
-  if (h.startsWith('setup=')) {
-    try { const s = JSON.parse(atob(h.slice(6))); $('c-repo').value = s.repo || ''; $('c-token').value = s.token || ''; $('c-msg').textContent = 'Setup link loaded. Add your name and tap Connect.'; } catch (e) {}
-    history.replaceState(null, '', location.pathname + '#settings');
-  }
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'now';
   VIEWS.forEach(x => { $('v-' + x).hidden = x !== v; $('t-' + x).removeAttribute('aria-current'); if (x === v) $('t-' + x).setAttribute('aria-current', 'page'); });
   if (v === 'history') renderHistory();
@@ -492,19 +479,18 @@ function renderAll() {
 }
 
 // ---------- boot ----------
-let pollT = null;
 function start() {
-  if (!cfg) return;
-  sync = new Sync(new GitHub(cfg), { onChange: () => { ingest(); renderAll(); showStatus(sync.state); }, onStatus: showStatus });
-  ingest(); renderAll(); sync.pull();
-  clearInterval(pollT);
-  pollT = setInterval(() => { if (document.visibilityState === 'visible') sync.pull(); }, 30000);
+  sync?.stop();
+  sync = new Sync({ onChange: () => { ingest(); renderAll(); showStatus(sync.state, sync.error); }, onStatus: showStatus });
+  ingest(); renderAll();
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && sync) { sync.pull(); renderNow(); } });
-addEventListener('online', () => sync?.flush());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { resetTimes(); renderNow(); } });
 setInterval(() => { resetTimes(); renderNow(); }, 30000);
 
-fillCfg(); resetTimes(); route();
-if (cfg) start(); else { ingest(); renderAll(); showStatus(); if (!location.hash.startsWith('#settings')) location.hash = '#settings'; }
+resetTimes(); route(); ingest(); renderAll(); showStatus();
+onUser(u => {
+  user = u; fillAcct();
+  if (u) { start(); if (location.hash === '#settings') location.hash = '#now'; }
+  else { sync?.stop(); sync = null; ingest(); renderAll(); showStatus(); if (configured) location.hash = '#settings'; }
+});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-

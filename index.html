@@ -142,29 +142,25 @@
 </section>
 
 <section id="v-settings" hidden>
-<h2 class="first">This phone</h2>
-<form id="cfg">
+<h2 class="first">Account</h2>
+<div id="acct-out">
+<button type="button" class="btn wide" id="a-google">Sign in with Google</button>
+<details class="more" id="a-email-box"><summary>Use an email and password instead</summary>
+<form id="a-email">
 <div class="frow">
-<label>Your name (shown on entries)<input type="text" id="c-name" maxlength="40" required autocomplete="nickname"></label>
-<label>Data repository<input type="text" id="c-repo" required placeholder="owner/feed-planner-data" autocapitalize="off" spellcheck="false"></label>
-<label>GitHub access token<input type="password" id="c-token" required autocomplete="off" spellcheck="false"></label>
+<label>Email<input type="email" id="a-em" required autocomplete="email"></label>
+<label>Password<input type="password" id="a-pw" required minlength="8" autocomplete="current-password"></label>
 </div>
-<button class="btn wide" type="submit">Connect</button>
-<p class="note" id="c-msg"></p>
+<div class="frow"><button class="btn" type="submit">Sign in</button><button class="btn sec" type="button" id="a-new">Create account</button></div>
 </form>
-<details class="more"><summary>How to get a token</summary>
-<ol class="steps">
-<li>On GitHub, open Settings, then Developer settings, then Personal access tokens, then <b>Fine-grained tokens</b>, and choose <b>Generate new token</b>.</li>
-<li>Under Repository access choose <b>Only select repositories</b> and pick the data repository.</li>
-<li>Under Permissions, set <b>Contents</b> to <b>Read and write</b>. Nothing else is needed.</li>
-<li>Generate it, copy it, and paste it above. The token stays on this phone only.</li>
-</ol>
-<p class="note">A partner without a GitHub account can use a second token made the same way, sent with the setup link below.</p>
 </details>
-<details class="more" id="c-share-box" hidden><summary>Set up another phone</summary>
-<p class="note">This copies a link that fills in the repository and this phone's token on another phone. Anyone with the link can read and change the log, so send it only to your partner, privately, and delete the message afterwards. For a separate token per person, paste a different token into the field above before copying.</p>
-<button type="button" class="btn sec" id="c-share">Copy setup link</button>
-</details>
+</div>
+<div id="acct-in" hidden>
+<p id="a-who"></p>
+<div class="frow"><label>Your name (shown on entries)<input type="text" id="c-name" maxlength="40" autocomplete="nickname"></label></div>
+<p class="note">Your partner opens the same link and signs in with their own Google account. Only email addresses on the log's member list can see or change it.</p>
+</div>
+<p class="note" id="a-msg" role="status"></p>
 
 <h2>Shared settings</h2>
 <p class="note">These apply to everyone using the log.</p>
@@ -180,8 +176,10 @@
 
 <h2>Data</h2>
 <p><button type="button" class="btn sec" id="x-csv">Download everything as CSV</button></p>
+<p><button type="button" class="btn sec" id="x-json">Download a backup file</button></p>
+<p><label>Import a backup file<input type="file" id="x-imp" accept=".json,application/json"></label></p>
 <p class="note" id="x-info"></p>
-<p><button type="button" class="btn del" id="c-out">Disconnect this phone</button></p>
+<p><button type="button" class="btn del" id="a-out" hidden>Sign out</button></p>
 </section>
 </main>
 <div class="toast" id="toast" hidden role="status"><span id="toast-t"></span><button type="button" id="toast-u">Undo</button></div>
