@@ -4,7 +4,9 @@ const $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ML = 29.5735, H = 36e5, D = 24 * H, G_PER_LB = 453.592;
 const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24 };
-const CHIPS = [20, 30, 45, 60, 75, 90, 100, 110, 120];
+const CHIPS = { oz: Array.from({ length: 18 }, (_, i) => (i + 1) / 4), ml: [20, 30, 45, 60, 75, 90, 100, 110, 120, 135, 150, 165] };
+// Amount unit is a per-device choice; the log always stores ml.
+let UNIT = localStorage.getItem('fp-unit') === 'ml' ? 'ml' : 'oz';
 let S = { ...DEF }, EV = [], FEEDS = [], SLEEPS = [], DIAP = [], WTS = [];
 let sync = null, user = null, justSignedIn = false;
 
@@ -20,6 +22,13 @@ const fD = t => new Date(t).toLocaleDateString([], { weekday: 'short', month: 'n
 const fDur = h => { const m = Math.round(h * 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
 const fH = h => `${h.toFixed(1)} h`;
 const oz = ml => ml / ML;
+const FR = { 0: '', 1: '¼', 2: '½', 3: '¾' };
+const qOz = v => { const q = Math.round(v * 4); return (Math.floor(q / 4) || (q % 4 ? '' : '0')) + FR[q % 4]; };
+const fA = (ml, u = UNIT) => ml == null ? '' : u === 'oz' ? `${qOz(oz(ml))} oz` : `${Math.round(ml)} ml`;
+const fA2 = ml => `${fA(ml)} (${fA(ml, UNIT === 'oz' ? 'ml' : 'oz')})`;
+const toIn = ml => ml == null || ml === '' ? '' : UNIT === 'oz' ? +(Math.round(oz(ml) * 4) / 4).toFixed(2) : Math.round(ml);
+const fromIn = v => v === '' || v == null ? null : UNIT === 'oz' ? Math.round(+v * ML * 10) / 10 : +v;
+const inAttrs = () => UNIT === 'oz' ? 'min="0" max="14" step="0.25" inputmode="decimal"' : 'min="0" max="400" step="5" inputmode="numeric"';
 const r10 = v => Math.round(v / 10) * 10;
 const q = (a, p) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), i = (s.length - 1) * p, lo = Math.floor(i); return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo); };
 const isNight = t => { const h = hrOf(t), b = hm(S.bed), w = hm(S.wake); return h >= b || h < w; };
@@ -103,7 +112,7 @@ function renderNow() {
   renderSleepPanel(now);
   if (!M || !M.next) {
     $('n-time').textContent = '–'; $('n-in').textContent = M ? 'A few more feeds are needed before predictions start.' : 'Log the first feed to start predictions.';
-    $('n-ml').textContent = '–'; $('n-conf').textContent = ''; $('n-tl').innerHTML = ''; $('n-last').textContent = M ? `Last feed: ${M.last.ml} ml at ${fT(M.last.t)}.` : ''; $('n-alert').hidden = true;
+    $('n-ml').textContent = '–'; $('n-conf').textContent = ''; $('n-tl').innerHTML = ''; $('n-last').textContent = M ? `Last feed: ${fA(M.last.ml)} at ${fT(M.last.t)}.` : ''; $('n-alert').hidden = true;
     if (M) renderToday(M, now); else { $('today').innerHTML = ''; $('today-n').textContent = ''; }
     $('sched').innerHTML = ''; $('guide').innerHTML = ''; return;
   }
@@ -112,9 +121,9 @@ function renderNow() {
   $('n-lab').textContent = overdue ? 'Next feed was likely due around' : 'Next feed likely around';
   $('n-time').textContent = fT(next.t);
   $('n-in').textContent = next.t > now ? `in ${fDur((next.t - now) / H)} · window ${fT(next.lo)}–${fT(next.hi)}` : `window was ${fT(next.lo)}–${fT(next.hi)}`;
-  $('n-ml').textContent = `~${next.ml} ml (${oz(next.ml).toFixed(1)} oz)`;
+  $('n-ml').textContent = `~${fA2(next.ml)}`;
   $('n-conf').textContent = `${next.conf} · ${next.G.n} ${next.G.basis}`;
-  $('n-last').textContent = `Last feed: ${last.ml} ml at ${fT(last.t)}${dayKey(last.t) !== dayKey(now) ? ' ' + fD(last.t) : ''}, ${fDur(agoH)} ago${last.by ? ' (' + last.by + ')' : ''}.`;
+  $('n-last').textContent = `Last feed: ${fA(last.ml)} at ${fT(last.t)}${dayKey(last.t) !== dayKey(now) ? ' ' + fD(last.t) : ''}, ${fDur(agoH)} ago${last.by ? ' (' + last.by + ')' : ''}.`;
   const a = last.t, b = last.t + 5 * H, x = t => Math.max(0, Math.min(100, (t - a) / (b - a) * 100)), cap = last.t + 4 * H;
   $('n-tl').innerHTML = `<div class="tr"></div><div class="win" style="left:${x(next.lo)}%;width:${Math.max(1, x(next.hi) - x(next.lo))}%"></div><div class="cap" style="left:${x(cap)}%"></div>${now < b ? `<div class="now" style="left:${x(now)}%"></div><span class="n" data-x="${x(now)}">now</span>` : ''}<span data-x="${x(next.t)}" data-p="1">${fT(next.t)}</span><span data-x="0" data-p="2">${fT(a)}</span><span data-x="${x(cap)}" data-p="3">4 h</span>`;
   placeLabels($('n-tl'));
@@ -124,7 +133,7 @@ function renderNow() {
   renderToday(M, now);
   $('sched').innerHTML = M.sched.length ? M.sched.map((s, i) => {
     const dpb = Math.abs(hrOf(s.t) - hm(S.pbed)), pb = dpb <= 1 || dpb >= 23;
-    return `<li class="${i === 0 ? 'n' : ''}"><b>${fT(s.t)}</b><span>~${s.ml} ml <small>${dayKey(s.t) !== dayKey(now) ? fD(s.t) : ''}</small></span><span class="tag">${pb ? 'your bedtime feed' : s.night ? 'night' : 'day'}</span></li>`;
+    return `<li class="${i === 0 ? 'n' : ''}"><b>${fT(s.t)}</b><span>~${fA(s.ml)} <small>${dayKey(s.t) !== dayKey(now) ? fD(s.t) : ''}</small></span><span class="tag">${pb ? 'your bedtime feed' : s.night ? 'night' : 'day'}</span></li>`;
   }).join('') : '<li><span>Not enough recent data.</span></li>';
   renderGuide(M, now);
 }
@@ -139,20 +148,20 @@ function renderToday(M, now) {
   $('today').innerHTML = k.map(([b, s]) => `<div><b>${b}</b><span>${s}</span></div>`).join('');
   const mx = Math.max(tgt, M.proj) * 1.05;
   $('pb-a').style.width = (M.sofar / mx * 100) + '%'; $('pb-p').style.width = (M.proj / mx * 100) + '%';
-  $('today-n').textContent = M.full.length ? `The projection adds what the last ${M.full.length} days took after ${fT(now)} on average (${Math.round(M.rem)} ml). Solid bar: taken. Hatched: projected.` : '';
+  $('today-n').textContent = M.full.length ? `The projection adds what the last ${M.full.length} days took after ${fT(now)} on average (${fA(M.rem)}). Solid bar: taken. Hatched: projected.` : '';
 }
 
 function renderGuide(M, now) {
   const out = [], { last, next } = M, small = +S.small, agoH = (now - last.t) / H;
   const sm = M.pairs.filter(p => p.f.ml <= small).map(p => p.g), bg = M.pairs.filter(p => p.f.ml >= 70).map(p => p.g);
   if (agoH >= 4) out.push(['hi', 'Offer a feed now', `${fDur(agoH)} since the last one. AAP: in the first weeks, wake to feed if sleep runs past 4 to 5 hours.`]);
-  if (last.ml <= small && agoH < 1.5) out.push(['hi', `Last feed was small (${last.ml} ml): try to finish it now rather than start a new one later`, sm.length >= 3 && bg.length ? `In the last week, small feeds were followed by the next feed after a median of ${fDur(q(sm, .5))}, against ${fDur(q(bg, .5))} after feeds of 70 ml or more.` : 'Small feeds tend to add an extra feed soon after.']);
+  if (last.ml <= small && agoH < 1.5) out.push(['hi', `Last feed was small (${fA(last.ml)}): try to finish it now rather than start a new one later`, sm.length >= 3 && bg.length ? `In the last week, small feeds were followed by the next feed after a median of ${fDur(q(sm, .5))}, against ${fDur(q(bg, .5))} after feeds of 70 ml or more.` : 'Small feeds tend to add an extra feed soon after.']);
   const h = hrOf(now), pb = hm(S.pbed), bed = hm(S.bed);
   if (h >= bed - 1 && h < pb + 0.5) out.push(['', `Plan a full feed around your bedtime (${fT(parse(dayKey(now) + 'T' + S.pbed))})`, 'A full late feed near your own bedtime lines the longest stretch up with your sleep.']);
-  if (isNight(next.t)) out.push(['', `Night: one full feed (${small + 20} ml or more) per wake-up`, 'Nights without a small feed have had fewer feeds in this log. Keep it dark and quiet, then back to sleep.']);
+  if (isNight(next.t)) out.push(['', `Night: one full feed (${fA(small + 20)} or more) per wake-up`, 'Nights without a small feed have had fewer feeds in this log. Keep it dark and quiet, then back to sleep.']);
   else {
     const dg = M.pairs.filter(p => !isNight(p.f.t) && p.f.t > now - 3 * D).map(p => p.g);
-    if (dg.length) out.push(['', `Daytime: spacing target ${S.gap} h`, `Median daytime gap over the last 3 days: ${fDur(q(dg, .5))}. Full feeds (about ${next.ml} ml) make longer gaps likelier than small top-ups.`]);
+    if (dg.length) out.push(['', `Daytime: spacing target ${S.gap} h`, `Median daytime gap over the last 3 days: ${fDur(q(dg, .5))}. Full feeds (about ${fA(next.ml)}) make longer gaps likelier than small top-ups.`]);
   }
   // sleep
   const sl = asleep();
@@ -175,10 +184,10 @@ function renderGuide(M, now) {
   const big = recent.filter(f => f.spit === 'large');
   if (big.length >= 2) {
     const other = recent.filter(f => f.spit !== 'large');
-    out.push(['', `${big.length} large spit-ups in the last 3 days`, other.length ? `They followed feeds averaging ${Math.round(big.reduce((s, f) => s + f.ml, 0) / big.length)} ml, against ${Math.round(other.reduce((s, f) => s + f.ml, 0) / other.length)} ml for other feeds with spit-up recorded. Frequent or forceful spit-up is worth mentioning to the pediatrician.` : 'Frequent or forceful spit-up is worth mentioning to the pediatrician.']);
+    out.push(['', `${big.length} large spit-ups in the last 3 days`, other.length ? `They followed feeds averaging ${fA(big.reduce((s, f) => s + f.ml, 0) / big.length)}, against ${fA(other.reduce((s, f) => s + f.ml, 0) / other.length)} for other feeds with spit-up recorded. Frequent or forceful spit-up is worth mentioning to the pediatrician.` : 'Frequent or forceful spit-up is worth mentioning to the pediatrician.']);
   }
   const tgt = (+S.oz || 24) * ML;
-  if (M.proj < tgt) out.push(['', `Today is on pace for about ${oz(M.proj).toFixed(0)} oz`, `${S.oz} oz would need about ${Math.round(tgt - M.sofar)} ml more today. Follow hunger and fullness cues rather than pushing volume.`]);
+  if (M.proj < tgt) out.push(['', `Today is on pace for about ${oz(M.proj).toFixed(0)} oz`, `${S.oz} oz would need about ${fA(tgt - M.sofar)} more today. Follow hunger and fullness cues rather than pushing volume.`]);
   else out.push(['', `On pace to pass ${S.oz} oz today`, `Projected ${oz(M.proj).toFixed(1)} oz.`]);
   $('guide').innerHTML = out.map(([c, t, s]) => `<li class="${c}"><b>${esc(t)}</b><small>${esc(s)}</small></li>`).join('');
 }
@@ -230,7 +239,7 @@ function renderTrends() {
   // spit-up
   const withSpit = F.filter(f => f.spit && f.t > now - 14 * D);
   if (withSpit.length >= 3) {
-    const bk = [['Up to 60 ml', f => f.ml <= 60], ['61–90 ml', f => f.ml > 60 && f.ml <= 90], ['Over 90 ml', f => f.ml > 90]];
+    const bk = [[`Up to ${fA(60)}`, f => f.ml <= 60], [`${fA(61)}–${fA(90)}`, f => f.ml > 60 && f.ml <= 90], [`Over ${fA(90)}`, f => f.ml > 90]];
     $('tr-spit').innerHTML = `<table><thead><tr><th>Feed size</th><th class="n">Feeds</th><th class="n">Any spit-up</th><th class="n">Large</th></tr></thead><tbody>${bk.map(([l, fn]) => { const g = withSpit.filter(fn), any = g.filter(f => f.spit !== 'none').length, lg = g.filter(f => f.spit === 'large').length; return `<tr><td>${l}</td><td class="n">${g.length}</td><td class="n">${g.length ? Math.round(any / g.length * 100) + '%' : '–'}</td><td class="n">${g.length ? Math.round(lg / g.length * 100) + '%' : '–'}</td></tr>`; }).join('')}</tbody></table><p class="note">Last 14 days, feeds with spit-up recorded (${withSpit.length}).</p>`;
   } else $('tr-spit').innerHTML = '<p class="note">Record spit-up on a few feeds (under "Offered, spit-up, note") to compare feed sizes.</p>';
 
@@ -282,7 +291,7 @@ const ICON = { feed: '🍼', sleep: '🌙', diaper: '💧', weight: '⚖️', no
 const MILK = { formula: 'formula', breast: 'breast milk', mixed: 'mixed' };
 function summary(e) {
   switch (e.type) {
-    case 'feed': return `${e.ml} ml${e.offered && e.offered !== e.ml ? ` of ${e.offered}` : ''}${e.milk ? ' · ' + MILK[e.milk] : ''}${e.spit && e.spit !== 'none' ? ' · ' + e.spit + ' spit-up' : ''}`;
+    case 'feed': return `${fA(e.ml)}${e.offered && e.offered !== e.ml ? ` of ${fA(e.offered)}` : ''}${e.milk ? ' · ' + MILK[e.milk] : ''}${e.spit && e.spit !== 'none' ? ' · ' + e.spit + ' spit-up' : ''}`;
     case 'sleep': return e.end ? `Slept ${fDur((parse(e.end) - parse(e.at)) / H)} until ${fT(parse(e.end))}` : 'Fell asleep (still asleep)';
     case 'diaper': return { wet: 'Wet diaper', dirty: 'Dirty diaper', both: 'Wet and dirty diaper' }[e.kind] || 'Diaper';
     case 'weight': return `Weight ${lbOz(e.g)}`;
@@ -293,7 +302,7 @@ function summary(e) {
 function editForm(e) {
   const f = [];
   f.push(`<label>${e.type === 'sleep' ? 'Fell asleep' : 'Time'}<input type="datetime-local" name="at" value="${esc(e.at)}" required></label>`);
-  if (e.type === 'feed') f.push(`<label>Taken (ml)<input type="number" name="ml" value="${e.ml}" min="0" max="400" step="5" required></label><label>Offered (ml)<input type="number" name="offered" value="${e.offered ?? ''}" min="0" max="400" step="5"></label><label>Milk<select name="milk"><option value="">Not recorded</option>${Object.entries(MILK).map(([k, l]) => `<option value="${k}"${e.milk === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label>Spit-up<select name="spit"><option value="">Not recorded</option>${['none', 'small', 'large'].map(k => `<option value="${k}"${e.spit === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
+  if (e.type === 'feed') f.push(`<label>Taken (${UNIT})<input type="number" name="ml" value="${toIn(e.ml)}" ${inAttrs()} required></label><label>Offered (${UNIT})<input type="number" name="offered" value="${toIn(e.offered)}" ${inAttrs()}></label><label>Milk<select name="milk"><option value="">Not recorded</option>${Object.entries(MILK).map(([k, l]) => `<option value="${k}"${e.milk === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label>Spit-up<select name="spit"><option value="">Not recorded</option>${['none', 'small', 'large'].map(k => `<option value="${k}"${e.spit === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
   if (e.type === 'sleep') f.push(`<label>Woke up<input type="datetime-local" name="end" value="${esc(e.end || '')}"></label>`);
   if (e.type === 'diaper') f.push(`<label>Kind<select name="kind">${['wet', 'dirty', 'both'].map(k => `<option${e.kind === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
   if (e.type === 'weight') { const tot = e.g / G_PER_LB * 16; f.push(`<label>Pounds<input type="number" name="lb" value="${Math.floor(tot / 16)}" min="0" max="40" required></label><label>Ounces<input type="number" name="oz" value="${(Math.round((tot % 16) * 10) / 10)}" min="0" max="15.9" step="0.1"></label>`); }
@@ -328,7 +337,7 @@ $('hist').addEventListener('submit', e => {
   e.preventDefault(); const fm = e.target, ev = EV.find(x => x.id === fm.dataset.edit); if (!ev) return;
   const v = n => fm.elements[n]?.value ?? '', num = n => v(n) === '' ? null : +v(n);
   const next = { ...ev, at: v('at') };
-  if (ev.type === 'feed') Object.assign(next, { ml: num('ml'), offered: num('offered'), milk: v('milk') || null, spit: v('spit') || null, note: v('note') || undefined });
+  if (ev.type === 'feed') Object.assign(next, { ml: fromIn(v('ml')), offered: fromIn(v('offered')), milk: v('milk') || null, spit: v('spit') || null, note: v('note') || undefined });
   if (ev.type === 'sleep') { next.end = v('end') || null; if (next.end && parse(next.end) <= parse(next.at)) { toast('Wake-up has to be after falling asleep'); return; } }
   if (ev.type === 'diaper') next.kind = v('kind');
   if (ev.type === 'weight') next.g = Math.round(((num('lb') || 0) * 16 + (num('oz') || 0)) / 16 * G_PER_LB);
@@ -351,8 +360,20 @@ $('ltabs').addEventListener('click', e => {
   ['feed', 'sleep', 'diaper', 'weight', 'note'].forEach(k => $('lf-' + k).hidden = k !== b.dataset.k);
   resetTimes();
 });
-$('chips').innerHTML = CHIPS.map(v => `<button type="button" data-v="${v}" aria-pressed="false">${v}</button>`).join('');
-const syncChips = () => $('chips').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', +x.dataset.v === +$('f-ml').value && $('f-ml').value !== ''));
+function setUnit(u, keep = true) {
+  const was = keep ? [fromIn($('f-ml').value), fromIn($('f-off').value)] : [null, null];
+  UNIT = u; localStorage.setItem('fp-unit', u);
+  $('unit').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.u === u));
+  document.querySelectorAll('.u').forEach(x => x.textContent = u);
+  ['f-ml', 'f-off'].forEach(id => { const i = $(id); i.min = 0; i.step = u === 'oz' ? '0.25' : '5'; i.max = u === 'oz' ? '14' : '400'; i.inputMode = u === 'oz' ? 'decimal' : 'numeric'; });
+  $('f-ml').value = toIn(was[0]); $('f-off').value = toIn(was[1]);
+  $('chips').innerHTML = CHIPS[u].map(v => `<button type="button" data-v="${v}" aria-pressed="false">${u === 'oz' ? qOz(v) : v}</button>`).join('');
+  $('chips').classList.toggle('oz', u === 'oz');
+  syncChips();
+}
+const syncChips = () => $('chips').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', $('f-ml').value !== '' && Math.abs(+x.dataset.v - +$('f-ml').value) < 1e-6));
+$('unit').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.dataset.u === UNIT) return; setUnit(b.dataset.u); if (typeof renderAll === 'function' && sync) renderAll(); });
+setUnit(UNIT, false);
 $('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $('f-ml').value = b.dataset.v; syncChips(); });
 $('f-ml').addEventListener('input', syncChips);
 const pills = {};
@@ -372,12 +393,12 @@ function resetTimes(force) {
   if (!$('w-d').value) $('w-d').value = dayKey(Date.now());
 }
 $('lf-feed').addEventListener('submit', e => {
-  e.preventDefault(); const ml = +$('f-ml').value; if (!($('f-ml').value !== '' && ml >= 0)) return;
+  e.preventDefault(); const ml = fromIn($('f-ml').value); if (!(ml != null && ml >= 0)) return;
   const at = $('f-at').value || toStr(new Date());
-  const ev = add({ type: 'feed', at, ml, offered: $('f-off').value === '' ? null : +$('f-off').value, milk: pills.milk || null, spit: pills.spit || null, note: $('f-note').value.trim() || undefined });
+  const ev = add({ type: 'feed', at, ml, offered: fromIn($('f-off').value), milk: pills.milk || null, spit: pills.spit || null, note: $('f-note').value.trim() || undefined });
   if (!ev) return;
   $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); syncChips(); resetTimes(true);
-  toast(`Logged ${ml} ml at ${fT(parse(at))}`, undoAdd(ev));
+  toast(`Logged ${fA(ml)} at ${fT(parse(at))}`, undoAdd(ev));
 });
 $('lf-sleep').addEventListener('click', e => {
   const b = e.target.closest('[data-sleep]'); if (!b) return;
