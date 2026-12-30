@@ -1,0 +1,510 @@
+import { GitHub, Sync, GitHubError } from './store.js';
+
+const $ = i => document.getElementById(i);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ML = 29.5735, H = 36e5, D = 24 * H, G_PER_LB = 453.592;
+const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24 };
+const CHIPS = [20, 30, 45, 60, 75, 90, 100, 110, 120];
+let S = { ...DEF }, EV = [], FEEDS = [], SLEEPS = [], DIAP = [], WTS = [];
+let sync = null, cfg = JSON.parse(localStorage.getItem('fp-config') || 'null');
+
+// ---------- time helpers (local wall-clock strings YYYY-MM-DDTHH:MM) ----------
+const pad = n => String(n).padStart(2, '0');
+const toStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const parse = s => { const [a, b = '12:00'] = s.split('T'); const [y, m, d] = a.split('-').map(Number); const [h, mi] = b.split(':').map(Number); return new Date(y, m - 1, d, h, mi).getTime(); };
+const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const hrOf = t => { const d = new Date(t); return d.getHours() + d.getMinutes() / 60; };
+const hm = s => { const [h, m] = (s || '0:0').split(':').map(Number); return h + (m || 0) / 60; };
+const fT = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const fD = t => new Date(t).toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' });
+const fDur = h => { const m = Math.round(h * 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
+const fH = h => `${h.toFixed(1)} h`;
+const oz = ml => ml / ML;
+const r10 = v => Math.round(v / 10) * 10;
+const q = (a, p) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), i = (s.length - 1) * p, lo = Math.floor(i); return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo); };
+const isNight = t => { const h = hrOf(t), b = hm(S.bed), w = hm(S.wake); return h >= b || h < w; };
+const lbOz = g => { const tot = g / G_PER_LB * 16; let lb = Math.floor(tot / 16), o = Math.round((tot - lb * 16) * 10) / 10; if (o >= 16) { lb++; o = 0; } return `${lb} lb ${o} oz`; };
+const uid = () => 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const nightBounds = d => { const s0 = parse(d + 'T' + S.bed) + H; return [s0, s0 + (24 - hm(S.bed) - 1 + hm(S.wake)) * H]; };
+const overlap = (a0, a1, b0, b1) => Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
+
+// ---------- data ----------
+function ingest() {
+  EV = sync ? sync.events() : [];
+  S = { ...DEF, ...(sync ? sync.settingsData() : {}) };
+  const withT = EV.map(e => ({ ...e, t: parse(e.at) })).filter(e => !isNaN(e.t));
+  FEEDS = withT.filter(e => e.type === 'feed' && typeof e.ml === 'number').sort((a, b) => a.t - b.t);
+  SLEEPS = withT.filter(e => e.type === 'sleep').map(e => ({ ...e, t1: e.end ? parse(e.end) : null })).sort((a, b) => a.t - b.t);
+  DIAP = withT.filter(e => e.type === 'diaper').sort((a, b) => a.t - b.t);
+  WTS = withT.filter(e => e.type === 'weight' && e.g > 0).sort((a, b) => a.t - b.t);
+}
+const asleep = () => SLEEPS.filter(s => !s.t1).at(-1) || null;
+const sleepEnd = (s, now) => s.t1 ?? now;
+
+// ---------- model ----------
+function model(now) {
+  const F = FEEDS, n = F.length; if (!n) return null;
+  const last = F[n - 1];
+  const since = now - 7 * D;
+  const pairs = []; for (let i = 0; i < n - 1; i++) { if (F[i].t < since) continue; const g = (F[i + 1].t - F[i].t) / H; if (g > 0 && g < 8) pairs.push({ f: F[i], g }); }
+  const gapsFor = (t, ml) => {
+    const night = isNight(t); let c = pairs.filter(p => isNight(p.f.t) === night && Math.abs(p.f.ml - ml) <= 25);
+    let basis = 'similar-sized ' + (night ? 'night' : 'daytime') + ' feeds';
+    if (c.length < 4) { c = pairs.filter(p => isNight(p.f.t) === night); basis = (night ? 'night' : 'daytime') + ' feeds'; }
+    if (c.length < 4) { c = pairs; basis = 'recent feeds'; }
+    const g = c.map(p => p.g); return { m: q(g, .5), lo: q(g, .25), hi: q(g, .75), n: g.length, basis };
+  };
+  const offerAt = t => {
+    const h = hrOf(t), since3 = now - 3 * D;
+    let c = F.filter(f => f.t >= since3 && f.ml > +S.small && Math.min(Math.abs(hrOf(f.t) - h), 24 - Math.abs(hrOf(f.t) - h)) <= 1.5).map(f => f.ml);
+    if (c.length < 2) c = F.filter(f => f.t >= since3 && f.ml > +S.small).map(f => f.ml);
+    return c.length ? Math.max(r10(q(c, .5)), +S.small + 20) : 60;
+  };
+  const G = gapsFor(last.t, last.ml);
+  if (!G.n) return { last, next: null, sched: [], ...dayStats(now), pairs };
+  const next = { t: last.t + G.m * H, lo: last.t + G.lo * H, hi: last.t + G.hi * H, ml: offerAt(last.t + G.m * H), G };
+  next.conf = G.n >= 8 && (G.hi - G.lo) <= 1.25 ? 'High confidence' : G.n >= 5 ? 'Medium confidence' : 'Low confidence';
+  const sched = []; let t = last.t, ml = last.ml;
+  for (let k = 0; k < 8; k++) { const g = gapsFor(t, ml); t = t + g.m * H; if (t > now + 12 * H) break; if (t < now - H) { ml = offerAt(t); continue; } ml = offerAt(t); sched.push({ t, ml, night: isNight(t) }); }
+  return { last, next, sched, ...dayStats(now), pairs };
+}
+function dayStats(now) {
+  const F = FEEDS, today = dayKey(now), todayF = F.filter(f => dayKey(f.t) === today), sofar = todayF.reduce((s, f) => s + f.ml, 0);
+  const days = [...new Set(F.map(f => dayKey(f.t)))].filter(d => d !== today);
+  const full = days.slice(-3), nh = hrOf(now);
+  let rem = 0;
+  if (full.length) { for (const d of full) rem += F.filter(f => dayKey(f.t) === d && hrOf(f.t) > nh).reduce((s, f) => s + f.ml, 0); rem /= full.length; }
+  const dayTot = d => F.filter(f => dayKey(f.t) === d).reduce((s, f) => s + f.ml, 0);
+  return { sofar, todayF, proj: sofar + rem, rem, full, dayTot, today };
+}
+const sleepIn = (a, b, now) => SLEEPS.reduce((s, x) => s + overlap(x.t, sleepEnd(x, now), a, b), 0) / H;
+const wetIn = (a, b) => DIAP.filter(d => d.t >= a && d.t < b && (d.kind === 'wet' || d.kind === 'both')).length;
+const dirtyIn = (a, b) => DIAP.filter(d => d.t >= a && d.t < b && (d.kind === 'dirty' || d.kind === 'both')).length;
+
+// ---------- render: now ----------
+function renderNow() {
+  const now = Date.now(), M = model(now), sl = asleep();
+  $('n-sleep').hidden = !sl;
+  if (sl) $('n-sleep-t').textContent = `Asleep ${fDur((now - sl.t) / H)}, since ${fT(sl.t)}`;
+  renderSleepPanel(now);
+  if (!M || !M.next) {
+    $('n-time').textContent = '–'; $('n-in').textContent = M ? 'A few more feeds are needed before predictions start.' : 'Log the first feed to start predictions.';
+    $('n-ml').textContent = '–'; $('n-conf').textContent = ''; $('n-tl').innerHTML = ''; $('n-last').textContent = M ? `Last feed: ${M.last.ml} ml at ${fT(M.last.t)}.` : ''; $('n-alert').hidden = true;
+    if (M) renderToday(M, now); else { $('today').innerHTML = ''; $('today-n').textContent = ''; }
+    $('sched').innerHTML = ''; $('guide').innerHTML = ''; return;
+  }
+  const { last, next } = M;
+  const agoH = (now - last.t) / H, overdue = now > next.hi;
+  $('n-lab').textContent = overdue ? 'Next feed was likely due around' : 'Next feed likely around';
+  $('n-time').textContent = fT(next.t);
+  $('n-in').textContent = next.t > now ? `in ${fDur((next.t - now) / H)} · window ${fT(next.lo)}–${fT(next.hi)}` : `window was ${fT(next.lo)}–${fT(next.hi)}`;
+  $('n-ml').textContent = `~${next.ml} ml (${oz(next.ml).toFixed(1)} oz)`;
+  $('n-conf').textContent = `${next.conf} · ${next.G.n} ${next.G.basis}`;
+  $('n-last').textContent = `Last feed: ${last.ml} ml at ${fT(last.t)}${dayKey(last.t) !== dayKey(now) ? ' ' + fD(last.t) : ''}, ${fDur(agoH)} ago${last.by ? ' (' + last.by + ')' : ''}.`;
+  const a = last.t, b = last.t + 5 * H, x = t => Math.max(0, Math.min(100, (t - a) / (b - a) * 100)), cap = last.t + 4 * H;
+  $('n-tl').innerHTML = `<div class="tr"></div><div class="win" style="left:${x(next.lo)}%;width:${Math.max(1, x(next.hi) - x(next.lo))}%"></div><div class="cap" style="left:${x(cap)}%"></div>${now < b ? `<div class="now" style="left:${x(now)}%"></div><span class="n" style="left:${x(now)}%">now</span>` : ''}<span style="left:2%">${fT(a)}</span><span style="left:${x(next.t)}%">${fT(next.t)}</span><span style="left:${x(cap)}%">4 h</span>`;
+  const al = $('n-alert');
+  if (agoH >= 4) { al.hidden = false; al.textContent = `It has been ${fDur(agoH)} since the last feed. In the first weeks the AAP advises waking a baby to offer a bottle if they sleep longer than 4 to 5 hours and start missing feeds.`; }
+  else al.hidden = true;
+  renderToday(M, now);
+  $('sched').innerHTML = M.sched.length ? M.sched.map((s, i) => {
+    const dpb = Math.abs(hrOf(s.t) - hm(S.pbed)), pb = dpb <= 1 || dpb >= 23;
+    return `<li class="${i === 0 ? 'n' : ''}"><b>${fT(s.t)}</b><span>~${s.ml} ml <small>${dayKey(s.t) !== dayKey(now) ? fD(s.t) : ''}</small></span><span class="tag">${pb ? 'your bedtime feed' : s.night ? 'night' : 'day'}</span></li>`;
+  }).join('') : '<li><span>Not enough recent data.</span></li>';
+  renderGuide(M, now);
+}
+
+function renderToday(M, now) {
+  const tgt = (+S.oz || 24) * ML, ydays = M.full.map(M.dayTot), d0 = parse(dayKey(now) + 'T00:00');
+  const sl24 = sleepIn(now - D, now, now), hasSleep = SLEEPS.some(s => sleepEnd(s, now) > now - D);
+  const wet = wetIn(d0, now + 1), dirty = dirtyIn(d0, now + 1), hasDiap = DIAP.some(d => d.t > now - 2 * D);
+  const k = [[`${oz(M.sofar).toFixed(1)} oz`, `so far today (${Math.round(M.sofar)} ml, ${M.todayF.length} feeds)`], [`~${oz(M.proj).toFixed(0)} oz`, 'projected by midnight'], [ydays.length ? `${oz(ydays.at(-1)).toFixed(1)} oz` : '–', 'yesterday'], [`${Math.max(0, oz(tgt - M.sofar)).toFixed(1)} oz`, `to reach ${S.oz} oz today`]];
+  if (hasSleep) k.push([fH(sl24), 'sleep logged, last 24 h']);
+  if (hasDiap) k.push([`${wet} wet · ${dirty} dirty`, 'diapers today']);
+  $('today').innerHTML = k.map(([b, s]) => `<div><b>${b}</b><span>${s}</span></div>`).join('');
+  const mx = Math.max(tgt, M.proj) * 1.05;
+  $('pb-a').style.width = (M.sofar / mx * 100) + '%'; $('pb-p').style.width = (M.proj / mx * 100) + '%';
+  $('today-n').textContent = M.full.length ? `The projection adds what the last ${M.full.length} days took after ${fT(now)} on average (${Math.round(M.rem)} ml). Solid bar: taken. Hatched: projected.` : '';
+}
+
+function renderGuide(M, now) {
+  const out = [], { last, next } = M, small = +S.small, agoH = (now - last.t) / H;
+  const sm = M.pairs.filter(p => p.f.ml <= small).map(p => p.g), bg = M.pairs.filter(p => p.f.ml >= 70).map(p => p.g);
+  if (agoH >= 4) out.push(['hi', 'Offer a feed now', `${fDur(agoH)} since the last one. AAP: in the first weeks, wake to feed if sleep runs past 4 to 5 hours.`]);
+  if (last.ml <= small && agoH < 1.5) out.push(['hi', `Last feed was small (${last.ml} ml): try to finish it now rather than start a new one later`, sm.length >= 3 && bg.length ? `In the last week, small feeds were followed by the next feed after a median of ${fDur(q(sm, .5))}, against ${fDur(q(bg, .5))} after feeds of 70 ml or more.` : 'Small feeds tend to add an extra feed soon after.']);
+  const h = hrOf(now), pb = hm(S.pbed), bed = hm(S.bed);
+  if (h >= bed - 1 && h < pb + 0.5) out.push(['', `Plan a full feed around your bedtime (${fT(parse(dayKey(now) + 'T' + S.pbed))})`, 'A full late feed near your own bedtime lines the longest stretch up with your sleep.']);
+  if (isNight(next.t)) out.push(['', `Night: one full feed (${small + 20} ml or more) per wake-up`, 'Nights without a small feed have had fewer feeds in this log. Keep it dark and quiet, then back to sleep.']);
+  else {
+    const dg = M.pairs.filter(p => !isNight(p.f.t) && p.f.t > now - 3 * D).map(p => p.g);
+    if (dg.length) out.push(['', `Daytime: spacing target ${S.gap} h`, `Median daytime gap over the last 3 days: ${fDur(q(dg, .5))}. Full feeds (about ${next.ml} ml) make longer gaps likelier than small top-ups.`]);
+  }
+  // sleep
+  const sl = asleep();
+  if (sl && (now - sl.t) / H >= 4 && !(agoH >= 4)) out.push(['sl', `Asleep ${fDur((now - sl.t) / H)}`, 'AAP: in the first weeks, wake to feed if sleep runs past 4 to 5 hours.']);
+  if (!sl) {
+    const lastWake = SLEEPS.filter(s => s.t1).at(-1);
+    if (lastWake && !isNight(now) && now - lastWake.t1 < 4 * H) {
+      const ww = SLEEPS.slice(-30).map((s, i, a) => i && a[i - 1].t1 && !isNight(s.t) ? (s.t - a[i - 1].t1) / H : null).filter(v => v > 0 && v < 4);
+      out.push(['sl', `Awake ${fDur((now - lastWake.t1) / H)}`, ww.length >= 3 ? `Recent daytime wake windows ran a median of ${fDur(q(ww, .5))} before the next sleep.` : 'Log sleeps to see typical wake windows.']);
+    }
+  }
+  // diapers
+  const hasDiap = DIAP.some(d => d.t > now - 2 * D) && DIAP[0].t < now - 20 * H;
+  if (hasDiap) {
+    const wet24 = wetIn(now - D, now + 1);
+    if (wet24 < 6) out.push([wet24 < 4 ? 'hi' : '', `${wet24} wet diaper${wet24 === 1 ? '' : 's'} in the last 24 hours`, 'After the first week, about 6 or more wet diapers a day is a common sign a baby is getting enough. If fewer persist, or the baby seems unwell, call the pediatrician. Check that every change is being logged.']);
+  }
+  // spit-up
+  const recent = FEEDS.filter(f => f.t > now - 3 * D && f.spit);
+  const big = recent.filter(f => f.spit === 'large');
+  if (big.length >= 2) {
+    const other = recent.filter(f => f.spit !== 'large');
+    out.push(['', `${big.length} large spit-ups in the last 3 days`, other.length ? `They followed feeds averaging ${Math.round(big.reduce((s, f) => s + f.ml, 0) / big.length)} ml, against ${Math.round(other.reduce((s, f) => s + f.ml, 0) / other.length)} ml for other feeds with spit-up recorded. Frequent or forceful spit-up is worth mentioning to the pediatrician.` : 'Frequent or forceful spit-up is worth mentioning to the pediatrician.']);
+  }
+  const tgt = (+S.oz || 24) * ML;
+  if (M.proj < tgt) out.push(['', `Today is on pace for about ${oz(M.proj).toFixed(0)} oz`, `${S.oz} oz would need about ${Math.round(tgt - M.sofar)} ml more today. Follow hunger and fullness cues rather than pushing volume.`]);
+  else out.push(['', `On pace to pass ${S.oz} oz today`, `Projected ${oz(M.proj).toFixed(1)} oz.`]);
+  $('guide').innerHTML = out.map(([c, t, s]) => `<li class="${c}"><b>${esc(t)}</b><small>${esc(s)}</small></li>`).join('');
+}
+
+function renderSleepPanel(now) {
+  const sl = asleep();
+  $('sl-live').innerHTML = sl
+    ? `<div class="live"><p><b>Asleep ${fDur((now - sl.t) / H)}</b>, since ${fT(sl.t)}${sl.by ? ' (logged by ' + esc(sl.by) + ')' : ''}.</p><button type="button" class="btn sl wide" data-sleep="end">Woke up now</button></div>`
+    : `<div class="live"><p>${(() => { const l = SLEEPS.filter(s => s.t1).at(-1); return l ? `Awake since ${fT(l.t1)} (${fDur((now - l.t1) / H)}).` : 'Tap when the baby falls asleep, and again on waking.'; })()}</p><button type="button" class="btn sl wide" data-sleep="start">Fell asleep now</button></div>`;
+}
+
+// ---------- render: trends ----------
+const bar = (lab, w, val, cls = '', extra = '') => `<div class="bar"><span>${lab}</span><div class="track"><div class="fill ${cls}" style="width:${Math.max(0, Math.min(100, w))}%"></div>${extra}</div><span class="val">${val}</span></div>`;
+function renderTrends() {
+  const now = Date.now(), F = FEEDS, today = dayKey(now), tgt = +S.oz || 24;
+  const lab = d => fD(parse(d + 'T12:00'));
+  const days = [...new Set(F.map(f => dayKey(f.t)))].slice(-14);
+  const tot = d => F.filter(f => dayKey(f.t) === d).reduce((s, f) => s + f.ml, 0) / ML;
+  const mx = Math.max(tgt + 2, ...days.map(tot));
+  $('tr-days').innerHTML = days.map(d => { const v = tot(d); return bar(lab(d), v / mx * 100, `${v.toFixed(1)} oz`, d === today ? 'part' : '', `<div class="ln" style="left:${tgt / mx * 100}%"></div>`); }).join('') || '<p class="note">No feeds yet.</p>';
+
+  // sleep per day
+  const sdays = [];
+  for (let i = 13; i >= 0; i--) { const d = dayKey(now - i * D), a = parse(d + 'T00:00'), b = a + D; if (SLEEPS.some(s => sleepEnd(s, now) > a && s.t < b)) sdays.push([d, sleepIn(a, Math.min(b, now), now)]); }
+  $('tr-sleep').innerHTML = sdays.map(([d, h]) => bar(lab(d), h / 18 * 100, fH(h), 'sl' + (d === today ? ' part' : ''))).join('') || '<p class="note">No sleep logged yet. Use the Sleep tab on the Now screen.</p>';
+
+  // nights
+  const nights = [];
+  const ndays = [...new Set([...F.map(f => dayKey(f.t)), ...SLEEPS.map(s => dayKey(s.t))])].sort().slice(-14);
+  ndays.forEach(d => {
+    const [s0, s1] = nightBounds(d); if (s1 > now) return;
+    const nf = F.filter(f => f.t >= s0 && f.t < s1);
+    const ns = SLEEPS.filter(s => s.t1 && s.t1 > s0 && s.t < s1);
+    let longest = null, src = '';
+    if (ns.length) { longest = Math.max(...ns.map(s => (s.t1 - s.t) / H)); src = 'sleep'; }
+    else { const fs = F.filter(f => f.t >= s0 - 2 * H && f.t < s1 + H); for (let i = 1; i < fs.length; i++) { const g = (fs[i].t - fs[i - 1].t) / H; if (fs[i].t > s0 && g < 10) longest = Math.max(longest ?? 0, g); } src = 'gap'; }
+    if (nf.length || ns.length) nights.push({ d, nf, small: nf.filter(f => f.ml <= +S.small).length, longest, src });
+  });
+  $('tr-nights').innerHTML = nights.slice(-10).map(n => bar(lab(n.d), n.nf.length / 6 * 100, `${n.nf.length} feed${n.nf.length === 1 ? '' : 's'}${n.longest ? ` · ${fH(n.longest)}${n.src === 'gap' ? ' <small>gap</small>' : ''}` : ''}`, n.small ? 'hot' : '')).join('') || '<p class="note">No complete nights yet.</p>';
+
+  // diapers
+  const dd = [];
+  for (let i = 13; i >= 0; i--) { const d = dayKey(now - i * D), a = parse(d + 'T00:00'); if (DIAP.some(x => dayKey(x.t) === d)) dd.push([d, wetIn(a, a + D), dirtyIn(a, a + D)]); }
+  const dmx = Math.max(10, ...dd.map(x => x[1] + x[2]));
+  $('tr-diapers').innerHTML = dd.length ? `<p class="legend"><span><i style="background:var(--s1)"></i>Wet</span><span><i style="background:#8a6d3b"></i>Dirty</span></p>` + dd.map(([d, w, k]) => `<div class="bar"><span>${lab(d)}</span><div class="track"><div class="fill st" style="width:${w / dmx * 100}%"></div><div class="fill b2" style="width:${k / dmx * 100}%"></div><div class="ln" style="left:${6 / dmx * 100}%"></div></div><span class="val">${w} wet · ${k} dirty</span></div>`).join('') : '<p class="note">No diapers logged yet.</p>';
+
+  renderWeight();
+
+  // spit-up
+  const withSpit = F.filter(f => f.spit && f.t > now - 14 * D);
+  if (withSpit.length >= 3) {
+    const bk = [['Up to 60 ml', f => f.ml <= 60], ['61–90 ml', f => f.ml > 60 && f.ml <= 90], ['Over 90 ml', f => f.ml > 90]];
+    $('tr-spit').innerHTML = `<table><thead><tr><th>Feed size</th><th class="n">Feeds</th><th class="n">Any spit-up</th><th class="n">Large</th></tr></thead><tbody>${bk.map(([l, fn]) => { const g = withSpit.filter(fn), any = g.filter(f => f.spit !== 'none').length, lg = g.filter(f => f.spit === 'large').length; return `<tr><td>${l}</td><td class="n">${g.length}</td><td class="n">${g.length ? Math.round(any / g.length * 100) + '%' : '–'}</td><td class="n">${g.length ? Math.round(lg / g.length * 100) + '%' : '–'}</td></tr>`; }).join('')}</tbody></table><p class="note">Last 14 days, feeds with spit-up recorded (${withSpit.length}).</p>`;
+  } else $('tr-spit').innerHTML = '<p class="note">Record spit-up on a few feeds (under "Offered, spit-up, note") to compare feed sizes.</p>';
+
+  // milk
+  const wk = F.filter(f => f.t > now - 7 * D), byM = { formula: 0, breast: 0, mixed: 0, none: 0 };
+  wk.forEach(f => byM[f.milk || 'none'] += f.ml);
+  const tw = wk.reduce((s, f) => s + f.ml, 0);
+  $('tr-milk').innerHTML = tw ? `<p>Last 7 days: ${[['formula', 'formula'], ['breast', 'breast milk'], ['mixed', 'mixed'], ['none', 'not recorded']].filter(([k]) => byM[k]).map(([k, l]) => `<b>${Math.round(byM[k] / tw * 100)}%</b> ${l}`).join(' · ')}.</p>` : '<p class="note">No feeds in the last 7 days.</p>';
+
+  // readiness
+  const b = S.birth ? parse(S.birth + 'T00:00') : null, age = b ? Math.floor((now - b) / D) : null, start = b ? b + 28 * D : null, w12 = b ? b + 84 * D : null;
+  const full = days.filter(d => d !== today), lastTot = full.length ? tot(full.at(-1)) : 0;
+  const wl = WTS.at(-1), wlb = wl ? wl.g / G_PER_LB : NaN;
+  const ln = nights.at(-1);
+  const items = [
+    [age == null ? 'no' : age >= 28 ? 'ok' : 'mid', 'At least 4 weeks old', age == null ? 'Add the birth date in Settings' : age >= 28 ? `Met on ${fD(start)}` : `${Math.floor(age / 7)} wk ${age % 7} d today. Met on ${fD(start)}. 12 weeks: ${fD(w12)}.`],
+    [isNaN(wlb) ? 'no' : wlb >= 9 ? 'ok' : 'mid', 'At least 9 lb', isNaN(wlb) ? 'Log a weight on the Now screen' : `${lbOz(wl.g)} on ${fD(wl.t)}`],
+    [lastTot >= tgt ? 'ok' : 'mid', `At least ${tgt} oz in a day`, full.length ? `${lastTot.toFixed(1)} oz on ${lab(full.at(-1))} (${Math.round(lastTot / tgt * 100)}%)` : 'No full day yet'],
+    [ln && ln.nf.length === 0 ? 'ok' : 'mid', 'No feeds overnight (12 hours)', ln ? `${ln.nf.length} feeds last complete night${ln.longest ? `, longest stretch ${fH(ln.longest)}` : ''}. In the first weeks, night feeds are still expected.` : 'No complete night yet']];
+  $('tr-chk').innerHTML = items.map(([c, t, s]) => `<li class="${c}"><span class="ic" aria-hidden="true">${c === 'ok' ? '✓' : c === 'mid' ? '…' : '–'}</span><div><b>${t}</b><small>${esc(s)}</small></div><span class="st">${c === 'ok' ? 'Met' : c === 'mid' ? 'Not yet' : 'Needs input'}</span></li>`).join('');
+}
+
+function renderWeight() {
+  if (!WTS.length) { $('tr-weight').innerHTML = '<p class="note">No weights logged yet. Use the Weight tab on the Now screen.</p>'; return; }
+  const pts = WTS.map(w => ({ t: w.t, lb: w.g / G_PER_LB }));
+  let html = '';
+  if (pts.length >= 2) {
+    const W = 600, Hh = 200, pl = 44, pr = 14, pt = 12, pb = 26;
+    const t0 = pts[0].t, t1 = Math.max(pts.at(-1).t, t0 + D);
+    const lo = Math.floor(Math.min(...pts.map(p => p.lb)) - 0.5), hi = Math.ceil(Math.max(9, ...pts.map(p => p.lb)) + 0.5);
+    const X = t => pl + (t - t0) / (t1 - t0) * (W - pl - pr), Y = v => pt + (hi - v) / (hi - lo) * (Hh - pt - pb);
+    let g = '';
+    for (let v = lo; v <= hi; v++) g += `<line x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grid)"/><text x="${pl - 6}" y="${Y(v) + 4}" text-anchor="end">${v} lb</text>`;
+    g += `<line x1="${pl}" x2="${W - pr}" y1="${Y(9)}" y2="${Y(9)}" stroke="var(--acc)" stroke-dasharray="4 4"/>`;
+    g += `<polyline fill="none" stroke="var(--s1)" stroke-width="2.5" points="${pts.map(p => `${X(p.t)},${Y(p.lb)}`).join(' ')}"/>`;
+    g += pts.map(p => `<circle cx="${X(p.t)}" cy="${Y(p.lb)}" r="4" fill="var(--s1)"/>`).join('');
+    g += `<text x="${pl}" y="${Hh - 6}">${fD(t0)}</text><text x="${W - pr}" y="${Hh - 6}" text-anchor="end">${fD(t1)}</text>`;
+    html += `<svg class="chart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="Weight over time">${g}</svg>`;
+    const days = (pts.at(-1).t - pts[0].t) / D;
+    if (days >= 3) html += `<p class="note">Change: ${((pts.at(-1).lb - pts[0].lb) * 16 / days * 7).toFixed(1)} oz a week over ${Math.round(days)} days. Dashed line: 9 lb.</p>`;
+  }
+  html += `<table><thead><tr><th>Date</th><th class="n">Weight</th><th class="n">kg</th></tr></thead><tbody>${[...WTS].reverse().slice(0, 8).map(w => `<tr><td>${fD(w.t)}</td><td class="n">${lbOz(w.g)}</td><td class="n">${(w.g / 1000).toFixed(2)}</td></tr>`).join('')}</tbody></table>`;
+  $('tr-weight').innerHTML = html;
+}
+
+// ---------- render: history ----------
+let editing = null, hFilter = 'all', hDays = 14;
+const ICON = { feed: '🍼', sleep: '🌙', diaper: '💧', weight: '⚖️', note: '📝' };
+const MILK = { formula: 'formula', breast: 'breast milk', mixed: 'mixed' };
+function summary(e) {
+  switch (e.type) {
+    case 'feed': return `${e.ml} ml${e.offered && e.offered !== e.ml ? ` of ${e.offered}` : ''}${e.milk ? ' · ' + MILK[e.milk] : ''}${e.spit && e.spit !== 'none' ? ' · ' + e.spit + ' spit-up' : ''}`;
+    case 'sleep': return e.end ? `Slept ${fDur((parse(e.end) - parse(e.at)) / H)} until ${fT(parse(e.end))}` : 'Fell asleep (still asleep)';
+    case 'diaper': return { wet: 'Wet diaper', dirty: 'Dirty diaper', both: 'Wet and dirty diaper' }[e.kind] || 'Diaper';
+    case 'weight': return `Weight ${lbOz(e.g)}`;
+    case 'note': return e.text;
+  }
+  return e.type;
+}
+function editForm(e) {
+  const f = [];
+  f.push(`<label>${e.type === 'sleep' ? 'Fell asleep' : 'Time'}<input type="datetime-local" name="at" value="${esc(e.at)}" required></label>`);
+  if (e.type === 'feed') f.push(`<label>Taken (ml)<input type="number" name="ml" value="${e.ml}" min="0" max="400" step="5" required></label><label>Offered (ml)<input type="number" name="offered" value="${e.offered ?? ''}" min="0" max="400" step="5"></label><label>Milk<select name="milk"><option value="">Not recorded</option>${Object.entries(MILK).map(([k, l]) => `<option value="${k}"${e.milk === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label><label>Spit-up<select name="spit"><option value="">Not recorded</option>${['none', 'small', 'large'].map(k => `<option value="${k}"${e.spit === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
+  if (e.type === 'sleep') f.push(`<label>Woke up<input type="datetime-local" name="end" value="${esc(e.end || '')}"></label>`);
+  if (e.type === 'diaper') f.push(`<label>Kind<select name="kind">${['wet', 'dirty', 'both'].map(k => `<option${e.kind === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
+  if (e.type === 'weight') { const tot = e.g / G_PER_LB * 16; f.push(`<label>Pounds<input type="number" name="lb" value="${Math.floor(tot / 16)}" min="0" max="40" required></label><label>Ounces<input type="number" name="oz" value="${(Math.round((tot % 16) * 10) / 10)}" min="0" max="15.9" step="0.1"></label>`); }
+  if (e.type === 'feed' || e.type === 'note') f.push(`<label>Note<input type="text" name="${e.type === 'note' ? 'text' : 'note'}" value="${esc(e.type === 'note' ? e.text : e.note || '')}" maxlength="300"${e.type === 'note' ? ' required' : ''}></label>`);
+  return `<form data-edit="${esc(e.id)}">${f.join('')}<button class="btn" type="submit">Save</button><button class="btn sec" type="button" data-cancel>Cancel</button><button class="btn del" type="button" data-del="${esc(e.id)}">Delete</button></form>`;
+}
+function renderHistory() {
+  const now = Date.now();
+  const show = e => hFilter === 'all' || e.type === hFilter || (hFilter === 'other' && (e.type === 'weight' || e.type === 'note'));
+  const list = EV.map(e => ({ ...e, t: parse(e.at) })).filter(e => !isNaN(e.t) && show(e)).sort((a, b) => b.t - a.t);
+  const groups = {}; list.forEach(e => (groups[dayKey(e.t)] ??= []).push(e));
+  const keys = Object.keys(groups);
+  $('hist').innerHTML = keys.slice(0, hDays).map(d => {
+    const es = groups[d], fs = es.filter(e => e.type === 'feed'), dt = parse(d + 'T00:00');
+    const sum = [fs.length ? `${(fs.reduce((s, f) => s + f.ml, 0) / ML).toFixed(1)} oz · ${fs.length} feeds` : '', SLEEPS.some(s => s.t < dt + D && sleepEnd(s, now) > dt) ? fH(sleepIn(dt, Math.min(dt + D, now), now)) + ' sleep' : '', DIAP.some(x => dayKey(x.t) === d) ? `${wetIn(dt, dt + D)} wet · ${dirtyIn(dt, dt + D)} dirty` : ''].filter(Boolean).join(' · ');
+    return `<div class="day"><h3>${fD(dt + 12 * H)}<span>${sum}</span></h3><ul class="hist">${es.map(e => `<li>${editing === e.id ? editForm(e) : `<div class="r"><b>${fT(e.t)}</b><span class="ico" aria-hidden="true">${ICON[e.type] || '•'}</span><span class="d">${esc(summary(e))}<span class="who">${[e.by, e.src === 'import' ? 'from Notes' : e.src === 'artifact' ? 'from the claude.ai planner' : '', e.type !== 'note' ? e.note : ''].filter(Boolean).map(esc).join(' · ')}</span></span><button type="button" data-ed="${esc(e.id)}" aria-label="Edit ${esc(summary(e))} at ${fT(e.t)}">Edit</button></div>`}</li>`).join('')}</ul></div>`;
+  }).join('') || '<p class="note">Nothing logged yet.</p>';
+  $('h-more').hidden = keys.length <= hDays;
+}
+$('h-filter').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; hFilter = b.dataset.f; $('h-filter').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); renderHistory(); });
+$('h-more').addEventListener('click', () => { hDays += 14; renderHistory(); });
+$('hist').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.ed) { editing = b.dataset.ed; renderHistory(); }
+  else if ('cancel' in b.dataset) { editing = null; renderHistory(); }
+  else if (b.dataset.del) {
+    const ev = EV.find(x => x.id === b.dataset.del); if (!ev) return; editing = null;
+    sync.remove(ev); toast(`Deleted: ${summary(ev)}`, () => sync.put({ ...ev, deleted: false }));
+  }
+});
+$('hist').addEventListener('submit', e => {
+  e.preventDefault(); const fm = e.target, ev = EV.find(x => x.id === fm.dataset.edit); if (!ev) return;
+  const v = n => fm.elements[n]?.value ?? '', num = n => v(n) === '' ? null : +v(n);
+  const next = { ...ev, at: v('at') };
+  if (ev.type === 'feed') Object.assign(next, { ml: num('ml'), offered: num('offered'), milk: v('milk') || null, spit: v('spit') || null, note: v('note') || undefined });
+  if (ev.type === 'sleep') { next.end = v('end') || null; if (next.end && parse(next.end) <= parse(next.at)) { toast('Wake-up has to be after falling asleep'); return; } }
+  if (ev.type === 'diaper') next.kind = v('kind');
+  if (ev.type === 'weight') next.g = Math.round(((num('lb') || 0) * 16 + (num('oz') || 0)) / 16 * G_PER_LB);
+  if (ev.type === 'note') next.text = v('text');
+  editing = null; sync.put(clean(next), ev.at); toast('Saved');
+});
+const clean = o => { const r = {}; for (const [k, v] of Object.entries(o)) if (v !== undefined && k !== 't' && k !== 't1') r[k] = v; return r; };
+
+// ---------- logging ----------
+const me = () => cfg?.name || '';
+function add(ev) {
+  if (!sync) { toast('Connect this phone in Settings first'); location.hash = '#settings'; return null; }
+  const e = clean({ id: uid(), by: me(), created: Date.now(), ...ev });
+  sync.put(e); return e;
+}
+const undoAdd = e => () => sync.remove(e);
+$('ltabs').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  $('ltabs').querySelectorAll('button').forEach(x => x.setAttribute('aria-selected', x === b));
+  ['feed', 'sleep', 'diaper', 'weight', 'note'].forEach(k => $('lf-' + k).hidden = k !== b.dataset.k);
+  resetTimes();
+});
+$('chips').innerHTML = CHIPS.map(v => `<button type="button" data-v="${v}" aria-pressed="false">${v}</button>`).join('');
+const syncChips = () => $('chips').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', +x.dataset.v === +$('f-ml').value && $('f-ml').value !== ''));
+$('chips').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; $('f-ml').value = b.dataset.v; syncChips(); });
+$('f-ml').addEventListener('input', syncChips);
+const pills = {};
+document.querySelectorAll('.pills').forEach(p => p.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; const n = p.dataset.name;
+  pills[n] = pills[n] === b.dataset.v ? null : b.dataset.v;
+  p.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === pills[n]));
+  if (n === 'milk') localStorage.setItem('fp-milk', pills[n] || '');
+}));
+const setPill = (n, v) => { pills[n] = v || null; document.querySelector(`.pills[data-name=${n}]`).querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === pills[n])); };
+setPill('milk', localStorage.getItem('fp-milk') || null); setPill('spit', null);
+
+const touched = new Set();
+document.querySelectorAll('input.when').forEach(i => i.addEventListener('input', () => touched.add(i.id)));
+function resetTimes(force) {
+  document.querySelectorAll('input.when').forEach(i => { if ((force || !touched.has(i.id)) && document.activeElement !== i) { i.value = toStr(new Date()); if (force) touched.delete(i.id); } });
+  if (!$('w-d').value) $('w-d').value = dayKey(Date.now());
+}
+$('lf-feed').addEventListener('submit', e => {
+  e.preventDefault(); const ml = +$('f-ml').value; if (!($('f-ml').value !== '' && ml >= 0)) return;
+  const at = $('f-at').value || toStr(new Date());
+  const ev = add({ type: 'feed', at, ml, offered: $('f-off').value === '' ? null : +$('f-off').value, milk: pills.milk || null, spit: pills.spit || null, note: $('f-note').value.trim() || undefined });
+  if (!ev) return;
+  $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); syncChips(); resetTimes(true);
+  toast(`Logged ${ml} ml at ${fT(parse(at))}`, undoAdd(ev));
+});
+$('lf-sleep').addEventListener('click', e => {
+  const b = e.target.closest('[data-sleep]'); if (!b) return;
+  if (b.dataset.sleep === 'start') { const ev = add({ type: 'sleep', at: toStr(new Date()), end: null }); if (ev) toast(`Asleep from ${fT(Date.now())}`, undoAdd(ev)); }
+  else wake();
+});
+$('n-wake').addEventListener('click', wake);
+function wake() {
+  const sl = asleep(); if (!sl) return;
+  const end = toStr(new Date()), prev = clean(sl);
+  if (parse(end) <= sl.t) { sync.remove(prev); toast('Sleep removed (under a minute)'); return; }
+  sync.put({ ...prev, end }); toast(`Slept ${fDur((parse(end) - sl.t) / H)}`, () => sync.put({ ...prev, end: null }));
+}
+$('lf-sleep').addEventListener('submit', e => {
+  e.preventDefault(); const a = $('sl-a').value, b = $('sl-b').value;
+  if (!a || !b || parse(b) <= parse(a)) { toast('Wake-up has to be after falling asleep'); return; }
+  const ev = add({ type: 'sleep', at: a, end: b }); if (!ev) return;
+  $('sl-a').value = ''; $('sl-b').value = ''; toast(`Added ${fDur((parse(b) - parse(a)) / H)} of sleep`, undoAdd(ev));
+});
+$('lf-diaper').addEventListener('click', e => {
+  const b = e.target.closest('[data-kind]'); if (!b) return;
+  const at = $('d-at').value || toStr(new Date());
+  const ev = add({ type: 'diaper', at, kind: b.dataset.kind }); if (!ev) return;
+  resetTimes(true); toast(`${b.textContent} diaper at ${fT(parse(at))}`, undoAdd(ev));
+});
+$('lf-diaper').addEventListener('submit', e => e.preventDefault());
+$('lf-weight').addEventListener('submit', e => {
+  e.preventDefault(); const lb = +$('w-lb').value, o = +($('w-oz').value || 0);
+  if (!(lb > 0) || o < 0 || o >= 16) { toast('Check the pounds and ounces'); return; }
+  const g = Math.round((lb * 16 + o) / 16 * G_PER_LB);
+  const wd = $('w-d').value, ev = add({ type: 'weight', at: wd === dayKey(Date.now()) ? toStr(new Date()) : wd + 'T12:00', g }); if (!ev) return;
+  $('w-lb').value = ''; $('w-oz').value = ''; toast(`Logged ${lbOz(g)}`, undoAdd(ev));
+});
+$('lf-note').addEventListener('submit', e => {
+  e.preventDefault(); const t = $('no-t').value.trim(); if (!t) return;
+  const ev = add({ type: 'note', at: $('no-at').value || toStr(new Date()), text: t }); if (!ev) return;
+  $('no-t').value = ''; resetTimes(true); toast('Note added', undoAdd(ev));
+});
+
+let tt = null, undoFn = null;
+function toast(msg, undo) { $('toast-t').textContent = msg; undoFn = undo || null; $('toast-u').hidden = !undo; $('toast').hidden = false; clearTimeout(tt); tt = setTimeout(() => $('toast').hidden = true, 7000); }
+$('toast-u').addEventListener('click', () => { $('toast').hidden = true; if (undoFn) undoFn(); });
+
+// ---------- settings ----------
+const SKEYS = ['birth', 'wake', 'bed', 'pbed', 'gap', 'small', 'oz'];
+const fillSettings = () => SKEYS.forEach(k => { const el = $('s-' + k); if (document.activeElement !== el) el.value = S[k] ?? ''; });
+SKEYS.forEach(k => $('s-' + k).addEventListener('change', () => {
+  if (!sync) return; const el = $('s-' + k);
+  sync.setSettings({ [k]: el.type === 'number' && el.value !== '' ? +el.value : el.value });
+}));
+function defaultRepo() {
+  const m = location.hostname.match(/^([^.]+)\.github\.io$/i);
+  return m ? `${m[1]}/feed-planner-data` : '';
+}
+function fillCfg() {
+  $('c-name').value = cfg?.name || ''; $('c-repo').value = cfg?.repo || defaultRepo(); $('c-token').value = cfg?.token || '';
+  $('c-share-box').hidden = !cfg; $('c-out').hidden = !cfg;
+}
+$('cfg').addEventListener('submit', async e => {
+  e.preventDefault();
+  const next = { name: $('c-name').value.trim(), repo: $('c-repo').value.trim().replace(/^https:\/\/github\.com\//, '').replace(/\/$/, ''), token: $('c-token').value.trim() };
+  $('c-msg').textContent = 'Checking access…';
+  try {
+    const info = await new GitHub(next).repoInfo();
+    if (!info) throw new GitHubError(404, 'not found');
+    if (info.permissions && !info.permissions.push) { $('c-msg').textContent = 'This token can read the repository but not write to it. Give it Contents: Read and write.'; return; }
+    const changedRepo = cfg?.repo !== next.repo;
+    cfg = next; localStorage.setItem('fp-config', JSON.stringify(cfg));
+    if (changedRepo && sync) sync.reset();
+    $('c-msg').textContent = info.private ? 'Connected.' : 'Connected. Warning: this repository is public, so anyone can read the log. Make it private on GitHub.';
+    start(); fillCfg(); location.hash = '#now';
+  } catch (err) {
+    $('c-msg').textContent = err.status === 401 ? 'GitHub rejected the token. Check it was copied in full and hasn\'t expired.' : err.status === 404 || err.status === 403 ? 'The token can\'t see that repository. Check the name and that the token was given access to it.' : err.status === 0 ? 'No connection. Try again when online.' : 'Could not connect: ' + err.message;
+  }
+});
+$('c-share').addEventListener('click', async () => {
+  const link = `${location.origin}${location.pathname}#setup=${btoa(JSON.stringify({ repo: cfg.repo, token: $('c-token').value.trim() || cfg.token }))}`;
+  try { await navigator.clipboard.writeText(link); toast('Setup link copied'); } catch (e) { prompt('Copy this link', link); }
+});
+$('c-out').addEventListener('click', () => {
+  if (sync?.pendingCount() && !confirm('Some entries have not synced yet and will be lost. Disconnect anyway?')) return;
+  if (!confirm('Disconnect this phone? The log stays in the repository.')) return;
+  sync?.reset(); sync = null; cfg = null; localStorage.removeItem('fp-config'); fillCfg(); ingest(); renderAll(); showStatus();
+});
+$('x-csv').addEventListener('click', () => {
+  const cols = ['type', 'date', 'time', 'end', 'ml', 'offered', 'milk', 'spit', 'kind', 'weight_lb', 'text', 'by', 'id'];
+  const rows = EV.map(e => ({ ...e, t: parse(e.at) })).sort((a, b) => a.t - b.t).map(e => [e.type, e.at.slice(0, 10), e.at.slice(11), e.end || '', e.ml ?? '', e.offered ?? '', e.milk || '', e.spit || '', e.kind || '', e.g ? (e.g / G_PER_LB).toFixed(2) : '', e.text || e.note || '', e.by || '', e.id]);
+  const csv = [cols, ...rows].map(r => r.map(v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `baby-log-${dayKey(Date.now())}.csv`; a.click();
+});
+
+// ---------- status ----------
+function showStatus(state, err) {
+  const st = $('status'), sy = $('sync');
+  if (!cfg) { st.hidden = false; st.innerHTML = 'Connect this phone to your data repository in <a href="#settings">Settings</a> to start.'; sy.textContent = ''; return; }
+  const n = sync?.pendingCount() || 0;
+  sy.classList.toggle('bad', state === 'error' || (state === 'offline' && n > 0));
+  sy.textContent = state === 'syncing' ? 'Syncing…' : state === 'offline' ? (n ? `Offline · ${n} to sync` : 'Offline') : state === 'error' ? 'Sync problem' : n ? `${n} to sync` : 'Synced';
+  if (state === 'error') {
+    st.hidden = false;
+    st.textContent = err?.status === 401 ? 'GitHub rejected this phone\'s token (it may have expired). Add a new one in Settings. Entries made here are kept and will sync.' : err?.status === 403 || err?.status === 404 ? 'This phone\'s token can\'t write to the data repository. Check its permissions in Settings.' : `Sync problem: ${err?.message || 'unknown'}. Entries are kept on this phone and will retry.`;
+  } else if (!EV.length && state === 'ok') { st.hidden = false; st.textContent = 'Connected. Nothing logged yet.'; }
+  else st.hidden = true;
+  $('x-info').textContent = sync ? `${EV.length} entries. Stored in ${cfg.repo} on GitHub, one file per month in the log folder.` : '';
+}
+
+// ---------- routing ----------
+const VIEWS = ['now', 'trends', 'history', 'settings'];
+function route() {
+  const h = location.hash.slice(1);
+  if (h.startsWith('setup=')) {
+    try { const s = JSON.parse(atob(h.slice(6))); $('c-repo').value = s.repo || ''; $('c-token').value = s.token || ''; $('c-msg').textContent = 'Setup link loaded. Add your name and tap Connect.'; } catch (e) {}
+    history.replaceState(null, '', location.pathname + '#settings');
+  }
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'now';
+  VIEWS.forEach(x => { $('v-' + x).hidden = x !== v; $('t-' + x).removeAttribute('aria-current'); if (x === v) $('t-' + x).setAttribute('aria-current', 'page'); });
+  if (v === 'history') renderHistory();
+  if (v === 'trends') renderTrends();
+  window.scrollTo(0, 0);
+}
+addEventListener('hashchange', route);
+
+function renderAll() {
+  renderNow(); fillSettings();
+  if (!$('v-trends').hidden) renderTrends();
+  if (!$('v-history').hidden && !editing) renderHistory();
+}
+
+// ---------- boot ----------
+let pollT = null;
+function start() {
+  if (!cfg) return;
+  sync = new Sync(new GitHub(cfg), { onChange: () => { ingest(); renderAll(); showStatus(sync.state); }, onStatus: showStatus });
+  ingest(); renderAll(); sync.pull();
+  clearInterval(pollT);
+  pollT = setInterval(() => { if (document.visibilityState === 'visible') sync.pull(); }, 30000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && sync) { sync.pull(); renderNow(); } });
+addEventListener('online', () => sync?.flush());
+setInterval(() => { resetTimes(); renderNow(); }, 30000);
+
+fillCfg(); resetTimes(); route();
+if (cfg) start(); else { ingest(); renderAll(); showStatus(); if (!location.hash.startsWith('#settings')) location.hash = '#settings'; }
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+

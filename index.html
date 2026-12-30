@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Feed planner</title>
+<meta name="description" content="A shared baby log for feeds, sleep, diapers and weight, with next-feed predictions and trends.">
+<meta name="theme-color" content="#257de0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Feeds">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="top">
+<header><span class="ttl">Feed planner</span><span class="sync" id="sync" role="status"></span></header>
+<nav aria-label="Views"><a href="#now" id="t-now">Now</a><a href="#trends" id="t-trends">Trends</a><a href="#history" id="t-history">History</a><a href="#settings" id="t-settings">Settings</a></nav>
+</div>
+<main>
+<div class="status" id="status" hidden></div>
+
+<section id="v-now">
+<div class="hero">
+<div class="sleepbar" id="n-sleep" hidden><span id="n-sleep-t"></span><button type="button" class="btn" id="n-wake">Woke up</button></div>
+<div class="lab" id="n-lab">Next feed likely around</div>
+<div class="big" id="n-time">–</div>
+<div class="row"><span id="n-in"></span><span>Offer <b id="n-ml">–</b></span><span class="conf" id="n-conf"></span></div>
+<div class="timeline" id="n-tl" aria-hidden="true"></div>
+<div class="row note" id="n-last"></div>
+<div class="alert" id="n-alert" hidden></div>
+</div>
+
+<div class="log" id="logbox">
+<div class="seg" role="tablist" aria-label="What to log" id="ltabs">
+<button type="button" role="tab" data-k="feed" aria-selected="true">Feed</button>
+<button type="button" role="tab" data-k="sleep" aria-selected="false">Sleep</button>
+<button type="button" role="tab" data-k="diaper" aria-selected="false">Diaper</button>
+<button type="button" role="tab" data-k="weight" aria-selected="false">Weight</button>
+<button type="button" role="tab" data-k="note" aria-selected="false">Note</button>
+</div>
+
+<form id="lf-feed" class="lp">
+<div class="chips" id="chips"></div>
+<div class="frow">
+<label>Amount taken (ml)<input type="number" id="f-ml" inputmode="numeric" min="0" max="400" step="5" required></label>
+<label>Time<input type="datetime-local" id="f-at" class="when" required></label>
+</div>
+<div class="fl">Milk</div>
+<div class="pills" id="f-milk" data-name="milk"><button type="button" data-v="formula">Formula</button><button type="button" data-v="breast">Breast milk</button><button type="button" data-v="mixed">Mixed</button></div>
+<details class="more"><summary>Offered, spit-up, note</summary>
+<div class="frow">
+<label>Amount offered (ml)<input type="number" id="f-off" inputmode="numeric" min="0" max="400" step="5"></label>
+<label>Note<input type="text" id="f-note" maxlength="200"></label>
+</div>
+<div class="fl">Spit-up</div>
+<div class="pills" id="f-spit" data-name="spit"><button type="button" data-v="none">None</button><button type="button" data-v="small">Small</button><button type="button" data-v="large">Large</button></div>
+</details>
+<button class="btn wide" type="submit">Log feed</button>
+</form>
+
+<form id="lf-sleep" class="lp" hidden>
+<div id="sl-live"></div>
+<details class="more"><summary>Add a past sleep</summary>
+<div class="frow">
+<label>Fell asleep<input type="datetime-local" id="sl-a" required></label>
+<label>Woke up<input type="datetime-local" id="sl-b" required></label>
+</div>
+<button class="btn sec wide" type="submit">Add sleep</button>
+</details>
+</form>
+
+<form id="lf-diaper" class="lp" hidden>
+<div class="frow"><label>Time<input type="datetime-local" id="d-at" class="when" required></label></div>
+<div class="dbtns"><button type="button" class="btn" data-kind="wet">Wet</button><button type="button" class="btn" data-kind="dirty">Dirty</button><button type="button" class="btn" data-kind="both">Both</button></div>
+</form>
+
+<form id="lf-weight" class="lp" hidden>
+<div class="frow">
+<label>Date<input type="date" id="w-d" required></label>
+<label>Pounds<input type="number" id="w-lb" inputmode="numeric" min="0" max="40" step="1" required></label>
+<label>Ounces<input type="number" id="w-oz" inputmode="decimal" min="0" max="15.9" step="0.1"></label>
+</div>
+<button class="btn wide" type="submit">Log weight</button>
+</form>
+
+<form id="lf-note" class="lp" hidden>
+<div class="frow">
+<label>Note<input type="text" id="no-t" maxlength="300" required placeholder="Gassy after the 4 p.m. feed"></label>
+<label>Time<input type="datetime-local" id="no-at" class="when" required></label>
+</div>
+<button class="btn wide" type="submit">Add note</button>
+</form>
+</div>
+
+<h2>Today</h2>
+<div class="kp" id="today"></div>
+<div class="pbar" id="pbar"><i class="proj" id="pb-p"></i><i id="pb-a"></i></div>
+<p class="note" id="today-n"></p>
+
+<h2>Likely schedule, next 12 hours</h2>
+<ul class="sched" id="sched"></ul>
+<p class="note">Built by repeating your recent gaps and amounts forward from the last feed. It shifts every time you log.</p>
+
+<h2>Guidance</h2>
+<ul class="guide" id="guide"></ul>
+<p class="note">Guidance comes from patterns in this log and the American Academy of Pediatrics' general advice for the first weeks. It isn't medical advice: your pediatrician knows your baby.</p>
+</section>
+
+<section id="v-trends" hidden>
+<h2 class="first">Daily intake</h2>
+<p class="note">Ounces per day. The orange line is the daily target from settings. Today is hatched.</p>
+<div class="bars" id="tr-days"></div>
+<h2>Sleep per day</h2>
+<p class="note">Logged sleep only, split at midnight. Days without sleep logs are left out.</p>
+<div class="bars" id="tr-sleep"></div>
+<h2>Nights</h2>
+<p class="note">Feeds from an hour after the baby's bedtime until the morning start (both in settings). Orange marks a night with a small feed. The right column is the longest logged sleep that night, or the longest gap between feeds if no sleep was logged.</p>
+<div class="bars" id="tr-nights"></div>
+<h2>Diapers</h2>
+<p class="note">Wet (including both) and dirty per day. The orange line is 6 wet diapers.</p>
+<div class="bars" id="tr-diapers"></div>
+<h2>Weight</h2>
+<div id="tr-weight"></div>
+<h2>Spit-up by feed size</h2>
+<div id="tr-spit"></div>
+<h2>Milk</h2>
+<div id="tr-milk"></div>
+<h2>12 hours by 12 weeks</h2>
+<ul class="chk" id="tr-chk"></ul>
+<p class="note">The 24 oz, 9 lb and 4 week figures come from third-party summaries of <i>Twelve Hours' Sleep by Twelve Weeks Old</i>; check them against the book.</p>
+</section>
+
+<section id="v-history" hidden>
+<div class="filters" id="h-filter" role="group" aria-label="Show">
+<button type="button" data-f="all" aria-pressed="true">All</button><button type="button" data-f="feed" aria-pressed="false">Feeds</button><button type="button" data-f="sleep" aria-pressed="false">Sleep</button><button type="button" data-f="diaper" aria-pressed="false">Diapers</button><button type="button" data-f="other" aria-pressed="false">Weight &amp; notes</button>
+</div>
+<div id="hist"></div>
+<p><button type="button" class="btn sec" id="h-more" hidden>Show older days</button></p>
+</section>
+
+<section id="v-settings" hidden>
+<h2 class="first">This phone</h2>
+<form id="cfg">
+<div class="frow">
+<label>Your name (shown on entries)<input type="text" id="c-name" maxlength="40" required autocomplete="nickname"></label>
+<label>Data repository<input type="text" id="c-repo" required placeholder="owner/feed-planner-data" autocapitalize="off" spellcheck="false"></label>
+<label>GitHub access token<input type="password" id="c-token" required autocomplete="off" spellcheck="false"></label>
+</div>
+<button class="btn wide" type="submit">Connect</button>
+<p class="note" id="c-msg"></p>
+</form>
+<details class="more"><summary>How to get a token</summary>
+<ol class="steps">
+<li>On GitHub, open Settings, then Developer settings, then Personal access tokens, then <b>Fine-grained tokens</b>, and choose <b>Generate new token</b>.</li>
+<li>Under Repository access choose <b>Only select repositories</b> and pick the data repository.</li>
+<li>Under Permissions, set <b>Contents</b> to <b>Read and write</b>. Nothing else is needed.</li>
+<li>Generate it, copy it, and paste it above. The token stays on this phone only.</li>
+</ol>
+<p class="note">A partner without a GitHub account can use a second token made the same way, sent with the setup link below.</p>
+</details>
+<details class="more" id="c-share-box" hidden><summary>Set up another phone</summary>
+<p class="note">This copies a link that fills in the repository and this phone's token on another phone. Anyone with the link can read and change the log, so send it only to your partner, privately, and delete the message afterwards. For a separate token per person, paste a different token into the field above before copying.</p>
+<button type="button" class="btn sec" id="c-share">Copy setup link</button>
+</details>
+
+<h2>Shared settings</h2>
+<p class="note">These apply to everyone using the log.</p>
+<div class="frow" id="shared">
+<label>Birth date<input type="date" id="s-birth"></label>
+<label>Morning start<input type="time" id="s-wake"></label>
+<label>Baby's bedtime<input type="time" id="s-bed"></label>
+<label>Your bedtime (late full feed)<input type="time" id="s-pbed"></label>
+<label>Daytime gap target (h)<input type="number" id="s-gap" step="0.25"></label>
+<label>"Small feed" is at most (ml)<input type="number" id="s-small" step="5"></label>
+<label>Daily intake target (oz)<input type="number" id="s-oz" step="1"></label>
+</div>
+
+<h2>Data</h2>
+<p><button type="button" class="btn sec" id="x-csv">Download everything as CSV</button></p>
+<p class="note" id="x-info"></p>
+<p><button type="button" class="btn del" id="c-out">Disconnect this phone</button></p>
+</section>
+</main>
+<div class="toast" id="toast" hidden role="status"><span id="toast-t"></span><button type="button" id="toast-u">Undo</button></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
