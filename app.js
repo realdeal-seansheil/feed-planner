@@ -6,7 +6,7 @@ const ML = 29.5735, H = 36e5, D = 24 * H, G_PER_LB = 453.592;
 const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24 };
 const CHIPS = [20, 30, 45, 60, 75, 90, 100, 110, 120];
 let S = { ...DEF }, EV = [], FEEDS = [], SLEEPS = [], DIAP = [], WTS = [];
-let sync = null, user = null;
+let sync = null, user = null, justSignedIn = false;
 
 // ---------- time helpers (local wall-clock strings YYYY-MM-DDTHH:MM) ----------
 const pad = n => String(n).padStart(2, '0');
@@ -81,6 +81,20 @@ const sleepIn = (a, b, now) => SLEEPS.reduce((s, x) => s + overlap(x.t, sleepEnd
 const wetIn = (a, b) => DIAP.filter(d => d.t >= a && d.t < b && (d.kind === 'wet' || d.kind === 'both')).length;
 const dirtyIn = (a, b) => DIAP.filter(d => d.t >= a && d.t < b && (d.kind === 'dirty' || d.kind === 'both')).length;
 
+// Timeline labels: centre each on its mark, keep it inside the track, and drop any that would collide.
+function placeLabels(tl) {
+  const W = tl.clientWidth; if (!W) return;
+  const kept = { top: [], bottom: [] };
+  [...tl.querySelectorAll('span')].sort((p, q) => (p.classList.contains('n') ? -1 : +p.dataset.p) - (q.classList.contains('n') ? -1 : +q.dataset.p)).forEach(sp => {
+    const w = sp.offsetWidth, cx = +sp.dataset.x / 100 * W;
+    const left = Math.max(0, Math.min(W - w, cx - w / 2));
+    const row = sp.classList.contains('n') ? kept.top : kept.bottom;
+    if (row.some(([l, r]) => left < r + 6 && left + w > l - 6)) { sp.hidden = true; return; }
+    row.push([left, left + w]); sp.style.left = left + 'px';
+  });
+}
+let rzT; addEventListener('resize', () => { const tl = $('n-tl'); if (tl) placeLabels(tl); clearTimeout(rzT); rzT = setTimeout(() => { if (!$('v-trends').hidden) renderTrends(); }, 200); });
+
 // ---------- render: now ----------
 function renderNow() {
   const now = Date.now(), M = model(now), sl = asleep();
@@ -102,7 +116,8 @@ function renderNow() {
   $('n-conf').textContent = `${next.conf} · ${next.G.n} ${next.G.basis}`;
   $('n-last').textContent = `Last feed: ${last.ml} ml at ${fT(last.t)}${dayKey(last.t) !== dayKey(now) ? ' ' + fD(last.t) : ''}, ${fDur(agoH)} ago${last.by ? ' (' + last.by + ')' : ''}.`;
   const a = last.t, b = last.t + 5 * H, x = t => Math.max(0, Math.min(100, (t - a) / (b - a) * 100)), cap = last.t + 4 * H;
-  $('n-tl').innerHTML = `<div class="tr"></div><div class="win" style="left:${x(next.lo)}%;width:${Math.max(1, x(next.hi) - x(next.lo))}%"></div><div class="cap" style="left:${x(cap)}%"></div>${now < b ? `<div class="now" style="left:${x(now)}%"></div><span class="n" style="left:${x(now)}%">now</span>` : ''}<span style="left:2%">${fT(a)}</span><span style="left:${x(next.t)}%">${fT(next.t)}</span><span style="left:${x(cap)}%">4 h</span>`;
+  $('n-tl').innerHTML = `<div class="tr"></div><div class="win" style="left:${x(next.lo)}%;width:${Math.max(1, x(next.hi) - x(next.lo))}%"></div><div class="cap" style="left:${x(cap)}%"></div>${now < b ? `<div class="now" style="left:${x(now)}%"></div><span class="n" data-x="${x(now)}">now</span>` : ''}<span data-x="${x(next.t)}" data-p="1">${fT(next.t)}</span><span data-x="0" data-p="2">${fT(a)}</span><span data-x="${x(cap)}" data-p="3">4 h</span>`;
+  placeLabels($('n-tl'));
   const al = $('n-alert');
   if (agoH >= 4) { al.hidden = false; al.textContent = `It has been ${fDur(agoH)} since the last feed. In the first weeks the AAP advises waking a baby to offer a bottle if they sleep longer than 4 to 5 hours and start missing feeds.`; }
   else al.hidden = true;
@@ -202,13 +217,13 @@ function renderTrends() {
     else { const fs = F.filter(f => f.t >= s0 - 2 * H && f.t < s1 + H); for (let i = 1; i < fs.length; i++) { const g = (fs[i].t - fs[i - 1].t) / H; if (fs[i].t > s0 && g < 10) longest = Math.max(longest ?? 0, g); } src = 'gap'; }
     if (nf.length || ns.length) nights.push({ d, nf, small: nf.filter(f => f.ml <= +S.small).length, longest, src });
   });
-  $('tr-nights').innerHTML = nights.slice(-10).map(n => bar(lab(n.d), n.nf.length / 6 * 100, `${n.nf.length} feed${n.nf.length === 1 ? '' : 's'}${n.longest ? ` · ${fH(n.longest)}${n.src === 'gap' ? ' <small>gap</small>' : ''}` : ''}`, n.small ? 'hot' : '')).join('') || '<p class="note">No complete nights yet.</p>';
+  $('tr-nights').innerHTML = nights.slice(-10).map(n => bar(lab(n.d), n.nf.length / 6 * 100, `${n.nf.length} feed${n.nf.length === 1 ? '' : 's'}${n.longest ? `<small>${fH(n.longest)} ${n.src === 'gap' ? 'gap' : 'sleep'}</small>` : ''}`, n.small ? 'hot' : '')).join('') || '<p class="note">No complete nights yet.</p>';
 
   // diapers
   const dd = [];
   for (let i = 13; i >= 0; i--) { const d = dayKey(now - i * D), a = parse(d + 'T00:00'); if (DIAP.some(x => dayKey(x.t) === d)) dd.push([d, wetIn(a, a + D), dirtyIn(a, a + D)]); }
   const dmx = Math.max(10, ...dd.map(x => x[1] + x[2]));
-  $('tr-diapers').innerHTML = dd.length ? `<p class="legend"><span><i style="background:var(--s1)"></i>Wet</span><span><i style="background:#8a6d3b"></i>Dirty</span></p>` + dd.map(([d, w, k]) => `<div class="bar"><span>${lab(d)}</span><div class="track"><div class="fill st" style="width:${w / dmx * 100}%"></div><div class="fill b2" style="width:${k / dmx * 100}%"></div><div class="ln" style="left:${6 / dmx * 100}%"></div></div><span class="val">${w} wet · ${k} dirty</span></div>`).join('') : '<p class="note">No diapers logged yet.</p>';
+  $('tr-diapers').innerHTML = dd.length ? `<p class="legend"><span><i style="background:var(--s1)"></i>Wet</span><span><i style="background:#8a6d3b"></i>Dirty</span></p>` + dd.map(([d, w, k]) => `<div class="bar"><span>${lab(d)}</span><div class="track"><div class="fill st" style="width:${w / dmx * 100}%"></div><div class="fill b2" style="width:${k / dmx * 100}%"></div><div class="ln" style="left:${6 / dmx * 100}%"></div></div><span class="val">${w} wet<small>${k} dirty</small></span></div>`).join('') : '<p class="note">No diapers logged yet.</p>';
 
   renderWeight();
 
@@ -243,7 +258,7 @@ function renderWeight() {
   const pts = WTS.map(w => ({ t: w.t, lb: w.g / G_PER_LB }));
   let html = '';
   if (pts.length >= 2) {
-    const W = 600, Hh = 200, pl = 44, pr = 14, pt = 12, pb = 26;
+    const W = Math.max(260, Math.round($('tr-weight').clientWidth || 600)), Hh = Math.round(Math.min(220, Math.max(160, W * 0.42))), pl = 44, pr = 14, pt = 12, pb = 26;
     const t0 = pts[0].t, t1 = Math.max(pts.at(-1).t, t0 + D);
     const lo = Math.floor(Math.min(...pts.map(p => p.lb)) - 0.5), hi = Math.ceil(Math.max(9, ...pts.map(p => p.lb)) + 0.5);
     const X = t => pl + (t - t0) / (t1 - t0) * (W - pl - pr), Y = v => pt + (hi - v) / (hi - lo) * (Hh - pt - pb);
@@ -419,8 +434,8 @@ function fillAcct() {
   if (user) { $('a-who').innerHTML = `Signed in as <b>${esc(user.email || user.displayName || 'you')}</b>.`; if (document.activeElement !== $('c-name')) $('c-name').value = me(); }
 }
 $('c-name').addEventListener('change', () => localStorage.setItem('fp-name', $('c-name').value.trim()));
-$('a-google').addEventListener('click', async () => { $('a-msg').textContent = 'Opening Google…'; try { await google(); $('a-msg').textContent = ''; } catch (e) { $('a-msg').textContent = authMsg(e); } });
-$('a-email').addEventListener('submit', async e => { e.preventDefault(); $('a-msg').textContent = 'Signing in…'; try { await emailIn($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = ''; } catch (err) { $('a-msg').textContent = authMsg(err); } });
+$('a-google').addEventListener('click', async () => { $('a-msg').textContent = 'Opening Google…'; justSignedIn = true; try { await google(); $('a-msg').textContent = ''; } catch (e) { $('a-msg').textContent = authMsg(e); } });
+$('a-email').addEventListener('submit', async e => { e.preventDefault(); $('a-msg').textContent = 'Signing in…'; justSignedIn = true; try { await emailIn($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = ''; } catch (err) { $('a-msg').textContent = authMsg(err); } });
 $('a-new').addEventListener('click', async () => { if (!$('a-email').reportValidity()) return; try { await emailUp($('a-em').value.trim(), $('a-pw').value); $('a-msg').textContent = 'Account created. Open the email we just sent, tap the link, then come back and sign in.'; await out(); } catch (err) { $('a-msg').textContent = authMsg(err); } });
 function renderMembers() {
   const m = sync?.members, mine = user?.email?.toLowerCase();
@@ -505,7 +520,7 @@ setInterval(() => { resetTimes(); renderNow(); }, 30000);
 resetTimes(); route(); ingest(); renderAll(); showStatus();
 onUser(u => {
   user = u; fillAcct();
-  if (u) { start(); if (location.hash === '#settings') location.hash = '#now'; }
+  if (u) { start(); if (justSignedIn && location.hash === '#settings') location.hash = '#now'; justSignedIn = false; }
   else { sync?.stop(); sync = null; ingest(); renderAll(); showStatus(); if (configured) location.hash = '#settings'; }
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

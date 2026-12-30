@@ -1,6 +1,6 @@
 // Offline shell: serve the app (and the Firebase SDK) from cache, refresh in the background.
 // Firestore keeps its own offline copy of the log; its network calls are not touched here.
-const CACHE = 'fp-shell-v5';
+const CACHE = 'fp-shell-v6';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'fb.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   SDK + 'firebase-app.js', SDK + 'firebase-auth.js', SDK + 'firebase-firestore.js'];

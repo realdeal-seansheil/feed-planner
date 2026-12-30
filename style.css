@@ -116,3 +116,57 @@ svg.chart text{fill:var(--muted);font:12px var(--font)}
 .chk small{display:block;color:var(--muted);font-size:13px}
 .chk .st{font-size:13px;font-weight:600}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* ---- Responsive fixes: folded/narrow screens through tablets ---- */
+main{padding-left:max(16px,4vw,env(safe-area-inset-left));padding-right:max(16px,4vw,env(safe-area-inset-right))}
+header{padding-left:max(16px,4vw,env(safe-area-inset-left));padding-right:max(16px,4vw,env(safe-area-inset-right))}
+nav{padding-left:max(12px,3vw,env(safe-area-inset-left));padding-right:max(12px,3vw,env(safe-area-inset-right))}
+nav a{font-size:clamp(12.5px,3.9vw,15px);padding:10px 2px}
+.hero .row>span{min-width:auto;max-width:100%}
+.hero .row{overflow-wrap:anywhere}
+/* Bars share one grid so labels, tracks and values line up and never spill. */
+.bars{grid-template-columns:auto minmax(48px,1fr) auto;column-gap:10px}
+.bars>*{grid-column:1/-1}
+.bar{grid-template-columns:subgrid;column-gap:inherit}
+.bar>span:first-child{white-space:nowrap}
+.val{text-align:right}
+.val small{display:block;line-height:1.2}
+/* Schedule rows wrap their tag instead of pushing out. */
+.sched li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.sched li>b{min-width:5.6em}
+.sched li>span:not(.tag){flex:1 1 auto}
+.sched li>.tag{margin-left:auto}
+/* Date-and-time pickers get a full row: iOS shows them as "Dec 30, 2026 at 1:40 PM". */
+.frow label:has(input[type=datetime-local]){grid-column:1/-1}
+.dbtns .btn{padding:0 6px}
+.chips{grid-template-columns:repeat(auto-fill,minmax(54px,1fr))}
+.timeline span{transform:none}
+.hist .r{grid-template-columns:auto 1.6em minmax(0,1fr) auto}
+.hist .r>b{min-width:4.9em}
+.sleepbar{flex-wrap:wrap}
+.sleepbar>span{flex:1 1 10em}
+@media (max-width:360px){
+  .seg{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .seg button{grid-column:span 2}
+  .seg button:nth-child(n+4){grid-column:span 3}
+  .hero{padding:16px 14px}
+  .log{padding:12px 12px 14px}
+  h2{font-size:19px}
+  .kp{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+  .kp b{font-size:22px}
+  .bars{column-gap:8px}
+  .bar{font-size:13px}
+}
+@media (max-width:300px){
+  .chips{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .chips button{font-size:15px}
+  .pills button{min-width:0;flex-basis:30%}
+}
+#mem-list li>span:first-child{overflow-wrap:anywhere}
+#mem-list li{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+#mem-list li>span:first-child{flex:1 1 12em}
+#mem-list li>:last-child{margin-left:auto}
+.hist .d{overflow-wrap:anywhere}
+@media (max-width:360px){.hist .r{grid-template-columns:auto minmax(0,1fr) auto}.hist .ico{display:none}}
+@media (max-width:300px){.pills button{font-size:14px;padding:0 4px}}
+@media (max-width:270px){.pills button{flex-basis:40%}}
