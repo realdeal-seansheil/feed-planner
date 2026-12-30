@@ -170,3 +170,9 @@ nav a{font-size:clamp(12.5px,3.9vw,15px);padding:10px 2px}
 @media (max-width:360px){.hist .r{grid-template-columns:auto minmax(0,1fr) auto}.hist .ico{display:none}}
 @media (max-width:300px){.pills button{font-size:14px;padding:0 4px}}
 @media (max-width:270px){.pills button{flex-basis:40%}}
+/* iOS Safari sizes date/time pickers to their text and ignores the column: force them to fit. */
+input[type=datetime-local],input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;display:block;min-width:0;max-width:100%;width:100%;text-align:left}
+input::-webkit-date-and-time-value{text-align:left;margin:0}
+.frow.one{grid-template-columns:minmax(0,1fr)}
+.frow label.full,.hist form label:has(input[type=datetime-local]){grid-column:1/-1}
+.frow>label{min-width:0}
