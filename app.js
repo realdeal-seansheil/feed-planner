@@ -142,9 +142,9 @@ function renderToday(M, now) {
   const tgt = (+S.oz || 24) * ML, ydays = M.full.map(M.dayTot), d0 = parse(dayKey(now) + 'T00:00');
   const sl24 = sleepIn(now - D, now, now), hasSleep = SLEEPS.some(s => sleepEnd(s, now) > now - D);
   const wet = wetIn(d0, now + 1), dirty = dirtyIn(d0, now + 1), hasDiap = DIAP.some(d => d.t > now - 2 * D);
-  const k = [[`${oz(M.sofar).toFixed(1)} oz`, `so far today (${Math.round(M.sofar)} ml, ${M.todayF.length} feeds)`], [`~${oz(M.proj).toFixed(0)} oz`, 'projected by midnight'], [ydays.length ? `${oz(ydays.at(-1)).toFixed(1)} oz` : '–', 'yesterday'], [`${Math.max(0, oz(tgt - M.sofar)).toFixed(1)} oz`, `to reach ${S.oz} oz today`]];
+  const k = [[`${oz(M.sofar).toFixed(1)} oz`, `so far today, ${M.todayF.length} feed${M.todayF.length === 1 ? '' : 's'}`], [`~${oz(M.proj).toFixed(0)} oz`, 'projected by midnight'], [ydays.length ? `${oz(ydays.at(-1)).toFixed(1)} oz` : '–', 'yesterday'], [`${Math.max(0, oz(tgt - M.sofar)).toFixed(1)} oz`, `to reach ${S.oz} oz today`]];
   if (hasSleep) k.push([fH(sl24), 'sleep logged, last 24 h']);
-  if (hasDiap) k.push([`${wet} wet · ${dirty} dirty`, 'diapers today']);
+  if (hasDiap) k.push([`${wet} · ${dirty}`, 'wet · dirty diapers today']);
   $('today').innerHTML = k.map(([b, s]) => `<div><b>${b}</b><span>${s}</span></div>`).join('');
   const mx = Math.max(tgt, M.proj) * 1.05;
   $('pb-a').style.width = (M.sofar / mx * 100) + '%'; $('pb-p').style.width = (M.proj / mx * 100) + '%';
@@ -307,7 +307,7 @@ function editForm(e) {
   if (e.type === 'diaper') f.push(`<label>Kind<select name="kind">${['wet', 'dirty', 'both'].map(k => `<option${e.kind === k ? ' selected' : ''}>${k}</option>`).join('')}</select></label>`);
   if (e.type === 'weight') { const tot = e.g / G_PER_LB * 16; f.push(`<label>Pounds<input type="number" name="lb" value="${Math.floor(tot / 16)}" min="0" max="40" required></label><label>Ounces<input type="number" name="oz" value="${(Math.round((tot % 16) * 10) / 10)}" min="0" max="15.9" step="0.1"></label>`); }
   if (e.type === 'feed' || e.type === 'note') f.push(`<label>Note<input type="text" name="${e.type === 'note' ? 'text' : 'note'}" value="${esc(e.type === 'note' ? e.text : e.note || '')}" maxlength="300"${e.type === 'note' ? ' required' : ''}></label>`);
-  return `<form data-edit="${esc(e.id)}">${f.join('')}<button class="btn" type="submit">Save</button><button class="btn sec" type="button" data-cancel>Cancel</button><button class="btn del" type="button" data-del="${esc(e.id)}">Delete</button></form>`;
+  return `<form data-edit="${esc(e.id)}">${f.join('')}<div class="eacts"><button class="btn" type="submit">Save</button><button class="btn sec" type="button" data-cancel>Cancel</button><button class="btn del" type="button" data-del="${esc(e.id)}">Delete</button></div></form>`;
 }
 function renderHistory() {
   const now = Date.now();

@@ -182,3 +182,12 @@ input::-webkit-date-and-time-value{text-align:left;margin:0}
 .unit button{border:0;background:transparent;color:var(--muted);font:inherit;font-weight:600;font-size:14px;padding:5px 14px;border-radius:999px;min-height:32px}
 .unit button[aria-pressed=true]{background:var(--bg);color:var(--ink);box-shadow:0 1px 3px #0002}
 .chips.oz{grid-template-columns:repeat(auto-fill,minmax(52px,1fr))}
+/* UI review fixes */
+.toast{left:16px;right:16px;transform:none;max-width:480px;margin:0 auto;justify-content:space-between;padding:8px 8px 8px 16px;box-shadow:0 8px 28px #0006;font-size:15px}
+.toast button{padding:0 12px;flex:none}
+.hist form .eacts{grid-column:1/-1;display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px}
+.hist form label:has(input[name=note]),.hist form label:has(input[name=text]){grid-column:1/-1}
+.frow>label,.hist form>label{grid-template-rows:1fr auto;align-items:end}
+input[type=file]{font:inherit;color:var(--muted);padding:6px;width:100%;max-width:100%}
+input[type=file]::file-selector-button{font:600 15px var(--font);color:var(--ink);background:var(--band);border:0;border-radius:8px;padding:8px 14px;margin-right:10px;cursor:pointer}
+.hist form .eacts{grid-template-columns:repeat(3,minmax(0,1fr))}.hist form .eacts .btn{padding:0 6px;min-width:0}
