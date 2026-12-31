@@ -3,7 +3,7 @@ import { configured, onUser, google, emailIn, emailUp, resendVerify, out, Sync }
 const $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ML = 29.5735, H = 36e5, D = 24 * H, G_PER_LB = 453.592;
-const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24 };
+const DEF = { birth: '', wake: '07:00', bed: '19:00', pbed: '23:00', gap: 4, small: 40, oz: 24, milk: '' };
 const CHIPS = { oz: Array.from({ length: 18 }, (_, i) => (i + 1) / 4), ml: [20, 30, 45, 60, 75, 90, 100, 110, 120, 135, 150, 165] };
 // Amount unit is a per-device choice; the log always stores ml.
 let UNIT = localStorage.getItem('fp-unit') === 'ml' ? 'ml' : 'oz';
@@ -392,7 +392,7 @@ $('logbox').addEventListener('click', e => {
   const q = e.target.closest('[data-q]');
   if (q) {
     const ml = fromIn(q.dataset.q), at = toStr(new Date());
-    const ev = add({ type: 'feed', at, ml, offered: null, milk: pills.milk || null, spit: null }); if (ev) toast(`Logged ${fA(ml)} at ${fT(parse(at))}`, undoAdd(ev));
+    const ev = add({ type: 'feed', at, ml, offered: null, milk: pills.milk || null, spit: null }); if (ev) toast(`Logged ${fA(ml)}${ev.milk ? ' ' + MILK[ev.milk].toLowerCase() : ''} at ${fT(parse(at))}`, undoAdd(ev));
     return;
   }
   const sb = e.target.closest('[data-sleep]');
@@ -425,10 +425,12 @@ document.querySelectorAll('.pills').forEach(p => p.addEventListener('click', e =
   const b = e.target.closest('button'); if (!b) return; const n = p.dataset.name;
   pills[n] = pills[n] === b.dataset.v ? null : b.dataset.v;
   p.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === pills[n]));
-  if (n === 'milk') localStorage.setItem('fp-milk', pills[n] || '');
+  if (n === 'milk') milkTouched = true;
 }));
 const setPill = (n, v) => { pills[n] = v || null; document.querySelector(`.pills[data-name=${n}]`).querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === pills[n])); };
-setPill('milk', localStorage.getItem('fp-milk') || null); setPill('spit', null);
+// Milk type starts at the shared default; a pick in the form lasts until that feed is logged.
+let milkTouched = false;
+setPill('milk', S.milk || null); setPill('spit', null);
 
 const touched = new Set();
 document.querySelectorAll('input.when').forEach(i => i.addEventListener('input', () => touched.add(i.id)));
@@ -441,8 +443,8 @@ $('lf-feed').addEventListener('submit', e => {
   const at = $('f-at').value || toStr(new Date());
   const ev = add({ type: 'feed', at, ml, offered: fromIn($('f-off').value), milk: pills.milk || null, spit: pills.spit || null, note: $('f-note').value.trim() || undefined });
   if (!ev) return;
-  $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); syncChips(); resetTimes(true); openTile('feed', false);
-  toast(`Logged ${fA(ml)} at ${fT(parse(at))}`, undoAdd(ev));
+  $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); milkTouched = false; setPill('milk', S.milk || null); syncChips(); resetTimes(true); openTile('feed', false);
+  toast(`Logged ${fA(ml)}${ev.milk ? ' ' + MILK[ev.milk].toLowerCase() : ''} at ${fT(parse(at))}`, undoAdd(ev));
 });
 $('n-wake').addEventListener('click', wake);
 function wake() {
@@ -476,8 +478,8 @@ function toast(msg, undo) { $('toast-t').textContent = msg; undoFn = undo || nul
 $('toast-u').addEventListener('click', () => { $('toast').hidden = true; if (undoFn) undoFn(); });
 
 // ---------- settings ----------
-const SKEYS = ['birth', 'wake', 'bed', 'pbed', 'gap', 'small', 'oz'];
-const fillSettings = () => SKEYS.forEach(k => { const el = $('s-' + k); if (document.activeElement !== el) el.value = S[k] ?? ''; });
+const SKEYS = ['birth', 'wake', 'bed', 'pbed', 'gap', 'small', 'oz', 'milk'];
+const fillSettings = () => { SKEYS.forEach(k => { const el = $('s-' + k); if (document.activeElement !== el) el.value = S[k] ?? ''; }); if (!milkTouched) setPill('milk', S.milk || null); };
 SKEYS.forEach(k => $('s-' + k).addEventListener('change', () => {
   if (!sync) return; const el = $('s-' + k);
   sync.setSettings({ [k]: el.type === 'number' && el.value !== '' ? +el.value : el.value });
