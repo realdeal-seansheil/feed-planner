@@ -1,7 +1,7 @@
 // Network first for the app itself, so updates show on the next open;
 // the cached copy is used only when offline. The Firebase SDK is versioned, so it's cache first.
 // Firestore keeps its own offline copy of the log; its calls are not touched here.
-const CACHE = 'fp-shell-v9';
+const CACHE = 'fp-shell-v10';
 const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'fb.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   SDK + 'firebase-app.js', SDK + 'firebase-auth.js', SDK + 'firebase-firestore.js'];

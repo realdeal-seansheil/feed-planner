@@ -193,10 +193,32 @@ function renderGuide(M, now) {
 }
 
 function renderSleepPanel(now) {
-  const sl = asleep();
-  $('sl-live').innerHTML = sl
-    ? `<div class="live"><p><b>Asleep ${fDur((now - sl.t) / H)}</b>, since ${fT(sl.t)}${sl.by ? ' (logged by ' + esc(sl.by) + ')' : ''}.</p><button type="button" class="btn sl wide" data-sleep="end">Woke up now</button></div>`
-    : `<div class="live"><p>${(() => { const l = SLEEPS.filter(s => s.t1).at(-1); return l ? `Awake since ${fT(l.t1)} (${fDur((now - l.t1) / H)}).` : 'Tap when the baby falls asleep, and again on waking.'; })()}</p><button type="button" class="btn sl wide" data-sleep="start">Fell asleep now</button></div>`;
+  const sl = asleep(), b = $('q-sleep-b');
+  if (sl) { b.textContent = 'Woke up now'; b.dataset.sleep = 'end'; $('q-sleep-s').textContent = `Asleep ${fDur((now - sl.t) / H)}, since ${fT(sl.t)}${sl.by ? ' · ' + sl.by : ''}`; }
+  else { b.textContent = 'Fell asleep now'; b.dataset.sleep = 'start'; const l = SLEEPS.filter(x => x.t1).at(-1); $('q-sleep-s').textContent = l ? `Awake ${fDur((now - l.t1) / H)}, since ${fT(l.t1)}` : 'Tap when the baby falls asleep'; }
+  renderQuick(now);
+}
+const ago = (t, now) => now - t < 60e3 ? "just now" : `${fDur((now - t) / H)} ago`;
+// Quick feed amounts: the three most-logged amounts of the last 3 days, in the chosen unit.
+function quickAmounts(now) {
+  const step = UNIT === 'oz' ? 0.25 : 5, cnt = new Map();
+  FEEDS.filter(f => f.t > now - 3 * D && f.ml > 0).forEach(f => { const v = Math.round((UNIT === 'oz' ? oz(f.ml) : f.ml) / step) * step; cnt.set(v, (cnt.get(v) || 0) + 1); });
+  const top = [...cnt].sort((a, b) => b[1] - a[1] || b[0] - a[0]).slice(0, 3).map(x => x[0]).sort((a, b) => a - b);
+  return top.length ? top : UNIT === 'oz' ? [2, 3, 4] : [60, 90, 120];
+}
+function renderQuick(now) {
+  const lf = FEEDS.at(-1);
+  $('q-feed-s').textContent = lf ? `Last ${fA(lf.ml)} at ${fT(lf.t)}, ${ago(lf.t, now)}${lf.by ? ' · ' + lf.by : ''}` : 'No feeds yet';
+  $('q-feed').innerHTML = quickAmounts(now).map(v => `<button type="button" class="btn" data-q="${v}">${UNIT === 'oz' ? qOz(v) + ' oz' : v + ' ml'}</button>`).join('') + '<button type="button" class="btn sec" data-open="feed">Other</button>';
+  const ld = DIAP.at(-1), t0 = new Date(now); t0.setHours(0, 0, 0, 0);
+  const td = DIAP.filter(x => x.t >= +t0), w = td.filter(x => x.kind !== 'dirty').length, d = td.filter(x => x.kind !== 'wet').length;
+  $('q-diaper-s').textContent = ld ? `Last ${ld.kind} ${ago(ld.t, now)} · today ${w} wet, ${d} dirty` : 'No diapers logged yet';
+  const lw = WTS.at(-1);
+  $('q-weight-s').textContent = lw ? `Last ${lbOz(lw.g)} on ${fD(lw.t)}` : 'No weights yet';
+  $('q-weight').innerHTML = '<button type="button" class="btn sec" data-open="weight">Log weight</button>';
+  const ln = EV.filter(e => e.type === 'note' && !e.deleted).sort((a, b) => b.at.localeCompare(a.at))[0];
+  $('q-note-s').textContent = ln ? `“${ln.text.length > 48 ? ln.text.slice(0, 46) + '…' : ln.text}”` : 'Anything worth remembering';
+  $('q-note').innerHTML = '<button type="button" class="btn sec" data-open="note">Add a note</button>';
 }
 
 // ---------- render: trends ----------
@@ -354,11 +376,33 @@ function add(ev) {
   sync.put(e); return e;
 }
 const undoAdd = e => () => sync.remove(e);
-$('ltabs').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  $('ltabs').querySelectorAll('button').forEach(x => x.setAttribute('aria-selected', x === b));
-  ['feed', 'sleep', 'diaper', 'weight', 'note'].forEach(k => $('lf-' + k).hidden = k !== b.dataset.k);
+function openTile(k, open) {
+  document.querySelectorAll('.tile').forEach(t => {
+    const on = t.dataset.k === k ? (open ?? $('lf-' + k).hidden) : false;
+    $('lf-' + t.dataset.k).hidden = !on; t.classList.toggle('open', on); t.querySelector('.tx').setAttribute('aria-expanded', on);
+  });
   resetTimes();
+  if (k === 'note' && !$('lf-note').hidden) $('no-t').focus();
+  if (k === 'sleep' && !$('lf-sleep').hidden && !$('sl-a').value) { $('sl-a').value = toStr(new Date(Date.now() - 2 * H)); $('sl-b').value = toStr(new Date()); }
+}
+$('logbox').addEventListener('click', e => {
+  const tile = e.target.closest('.tile'); if (!tile) return; const k = tile.dataset.k;
+  const op = e.target.closest('[data-open]'); if (op) { openTile(op.dataset.open, true); return; }
+  if (e.target.closest('.tx') || (e.target.closest('.th') && !e.target.closest('button'))) { openTile(k); return; }
+  const q = e.target.closest('[data-q]');
+  if (q) {
+    const ml = fromIn(q.dataset.q), at = toStr(new Date());
+    const ev = add({ type: 'feed', at, ml, offered: null, milk: pills.milk || null, spit: null }); if (ev) toast(`Logged ${fA(ml)} at ${fT(parse(at))}`, undoAdd(ev));
+    return;
+  }
+  const sb = e.target.closest('[data-sleep]');
+  if (sb) { if (sb.dataset.sleep === 'start') { const ev = add({ type: 'sleep', at: toStr(new Date()), end: null }); if (ev) toast(`Asleep from ${fT(Date.now())}`, undoAdd(ev)); } else wake(); return; }
+  const db = e.target.closest('#q-diaper [data-kind]');
+  if (db) {
+    const at = !$('lf-diaper').hidden && $('d-at').value ? $('d-at').value : toStr(new Date());
+    const ev = add({ type: 'diaper', at, kind: db.dataset.kind }); if (!ev) return;
+    resetTimes(true); toast(`${db.textContent} diaper at ${fT(parse(at))}`, undoAdd(ev));
+  }
 });
 function setUnit(u, keep = true) {
   const was = keep ? [fromIn($('f-ml').value), fromIn($('f-off').value)] : [null, null];
@@ -397,13 +441,8 @@ $('lf-feed').addEventListener('submit', e => {
   const at = $('f-at').value || toStr(new Date());
   const ev = add({ type: 'feed', at, ml, offered: fromIn($('f-off').value), milk: pills.milk || null, spit: pills.spit || null, note: $('f-note').value.trim() || undefined });
   if (!ev) return;
-  $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); syncChips(); resetTimes(true);
+  $('f-ml').value = ''; $('f-off').value = ''; $('f-note').value = ''; setPill('spit', null); syncChips(); resetTimes(true); openTile('feed', false);
   toast(`Logged ${fA(ml)} at ${fT(parse(at))}`, undoAdd(ev));
-});
-$('lf-sleep').addEventListener('click', e => {
-  const b = e.target.closest('[data-sleep]'); if (!b) return;
-  if (b.dataset.sleep === 'start') { const ev = add({ type: 'sleep', at: toStr(new Date()), end: null }); if (ev) toast(`Asleep from ${fT(Date.now())}`, undoAdd(ev)); }
-  else wake();
 });
 $('n-wake').addEventListener('click', wake);
 function wake() {
@@ -416,13 +455,7 @@ $('lf-sleep').addEventListener('submit', e => {
   e.preventDefault(); const a = $('sl-a').value, b = $('sl-b').value;
   if (!a || !b || parse(b) <= parse(a)) { toast('Wake-up has to be after falling asleep'); return; }
   const ev = add({ type: 'sleep', at: a, end: b }); if (!ev) return;
-  $('sl-a').value = ''; $('sl-b').value = ''; toast(`Added ${fDur((parse(b) - parse(a)) / H)} of sleep`, undoAdd(ev));
-});
-$('lf-diaper').addEventListener('click', e => {
-  const b = e.target.closest('[data-kind]'); if (!b) return;
-  const at = $('d-at').value || toStr(new Date());
-  const ev = add({ type: 'diaper', at, kind: b.dataset.kind }); if (!ev) return;
-  resetTimes(true); toast(`${b.textContent} diaper at ${fT(parse(at))}`, undoAdd(ev));
+  $('sl-a').value = ''; $('sl-b').value = ''; openTile('sleep', false); toast(`Added ${fDur((parse(b) - parse(a)) / H)} of sleep`, undoAdd(ev));
 });
 $('lf-diaper').addEventListener('submit', e => e.preventDefault());
 $('lf-weight').addEventListener('submit', e => {
@@ -430,12 +463,12 @@ $('lf-weight').addEventListener('submit', e => {
   if (!(lb > 0) || o < 0 || o >= 16) { toast('Check the pounds and ounces'); return; }
   const g = Math.round((lb * 16 + o) / 16 * G_PER_LB);
   const wd = $('w-d').value, ev = add({ type: 'weight', at: wd === dayKey(Date.now()) ? toStr(new Date()) : wd + 'T12:00', g }); if (!ev) return;
-  $('w-lb').value = ''; $('w-oz').value = ''; toast(`Logged ${lbOz(g)}`, undoAdd(ev));
+  $('w-lb').value = ''; $('w-oz').value = ''; openTile('weight', false); toast(`Logged ${lbOz(g)}`, undoAdd(ev));
 });
 $('lf-note').addEventListener('submit', e => {
   e.preventDefault(); const t = $('no-t').value.trim(); if (!t) return;
   const ev = add({ type: 'note', at: $('no-at').value || toStr(new Date()), text: t }); if (!ev) return;
-  $('no-t').value = ''; resetTimes(true); toast('Note added', undoAdd(ev));
+  $('no-t').value = ''; resetTimes(true); openTile('note', false); toast('Note added', undoAdd(ev));
 });
 
 let tt = null, undoFn = null;

@@ -33,16 +33,11 @@
 <div class="alert" id="n-alert" hidden></div>
 </div>
 
-<div class="log" id="logbox">
-<div class="seg" role="tablist" aria-label="What to log" id="ltabs">
-<button type="button" role="tab" data-k="feed" aria-selected="true">Feed</button>
-<button type="button" role="tab" data-k="sleep" aria-selected="false">Sleep</button>
-<button type="button" role="tab" data-k="diaper" aria-selected="false">Diaper</button>
-<button type="button" role="tab" data-k="weight" aria-selected="false">Weight</button>
-<button type="button" role="tab" data-k="note" aria-selected="false">Note</button>
-</div>
-
-<form id="lf-feed" class="lp">
+<div class="log tiles" id="logbox">
+<div class="tile" data-k="feed">
+<div class="th"><span class="ti" aria-hidden="true">🍼</span><div class="tt"><b>Feed</b><small id="q-feed-s"></small></div><button type="button" class="tx" aria-expanded="false" aria-controls="lf-feed" aria-label="More feed options"><span>Details</span><i aria-hidden="true"></i></button></div>
+<div class="qa" id="q-feed"></div>
+<form id="lf-feed" class="lp" hidden>
 <div class="unitrow"><span class="fl">Amount</span><div class="unit" id="unit" role="group" aria-label="Unit"><button type="button" data-u="oz">oz</button><button type="button" data-u="ml">ml</button></div></div>
 <div class="chips" id="chips"></div>
 <div class="frow">
@@ -61,23 +56,30 @@
 </details>
 <button class="btn wide" type="submit">Log feed</button>
 </form>
-
+</div>
+<div class="tile" data-k="sleep">
+<div class="th"><span class="ti" aria-hidden="true">🌙</span><div class="tt"><b>Sleep</b><small id="q-sleep-s"></small></div><button type="button" class="tx" aria-expanded="false" aria-controls="lf-sleep" aria-label="More sleep options"><span>Details</span><i aria-hidden="true"></i></button></div>
+<div class="qa" id="q-sleep"><button type="button" class="btn sl" id="q-sleep-b" data-sleep="start">Fell asleep now</button></div>
 <form id="lf-sleep" class="lp" hidden>
-<div id="sl-live"></div>
-<details class="more"><summary>Add a past sleep</summary>
+<div class="fl">Add a past sleep</div>
 <div class="frow">
 <label class="full">Fell asleep<input type="datetime-local" id="sl-a" required></label>
 <label class="full">Woke up<input type="datetime-local" id="sl-b" required></label>
 </div>
 <button class="btn sec wide" type="submit">Add sleep</button>
-</details>
 </form>
-
+</div>
+<div class="tile" data-k="diaper">
+<div class="th"><span class="ti" aria-hidden="true">💧</span><div class="tt"><b>Diaper</b><small id="q-diaper-s"></small></div><button type="button" class="tx" aria-expanded="false" aria-controls="lf-diaper" aria-label="More diaper options"><span>Details</span><i aria-hidden="true"></i></button></div>
+<div class="qa" id="q-diaper"><button type="button" class="btn" data-kind="wet">Wet</button><button type="button" class="btn" data-kind="dirty">Dirty</button><button type="button" class="btn" data-kind="both">Both</button></div>
 <form id="lf-diaper" class="lp" hidden>
 <div class="frow one"><label>Time<input type="datetime-local" id="d-at" class="when" required></label></div>
-<div class="dbtns"><button type="button" class="btn" data-kind="wet">Wet</button><button type="button" class="btn" data-kind="dirty">Dirty</button><button type="button" class="btn" data-kind="both">Both</button></div>
+<p class="note">With details open, Wet, Dirty and Both log at this time.</p>
 </form>
-
+</div>
+<div class="tile" data-k="weight">
+<div class="th"><span class="ti" aria-hidden="true">⚖️</span><div class="tt"><b>Weight</b><small id="q-weight-s"></small></div><button type="button" class="tx" aria-expanded="false" aria-controls="lf-weight" aria-label="More weight options"><span>Details</span><i aria-hidden="true"></i></button></div>
+<div class="qa" id="q-weight"></div>
 <form id="lf-weight" class="lp" hidden>
 <div class="frow">
 <label>Date<input type="date" id="w-d" required></label>
@@ -86,7 +88,10 @@
 </div>
 <button class="btn wide" type="submit">Log weight</button>
 </form>
-
+</div>
+<div class="tile" data-k="note">
+<div class="th"><span class="ti" aria-hidden="true">📝</span><div class="tt"><b>Note</b><small id="q-note-s"></small></div><button type="button" class="tx" aria-expanded="false" aria-controls="lf-note" aria-label="More note options"><span>Details</span><i aria-hidden="true"></i></button></div>
+<div class="qa" id="q-note"></div>
 <form id="lf-note" class="lp" hidden>
 <div class="frow">
 <label>Note<input type="text" id="no-t" maxlength="300" required placeholder="Gassy after the 4 p.m. feed"></label>
@@ -94,6 +99,7 @@
 </div>
 <button class="btn wide" type="submit">Add note</button>
 </form>
+</div>
 </div>
 
 <h2>Today</h2>
